@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "lucide-preact": "^0.475.0",
-    "preact": "^10.25.4"
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.9.3",
