@@ -1,0 +1,332 @@
+name: vexla
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-gluetun-base: &gluetun-base
+  image: qmcgaw/gluetun:latest
+  restart: unless-stopped
+  logging: *default-logging
+  cap_add:
+    - NET_ADMIN
+  devices:
+    - /dev/net/tun:/dev/net/tun
+
+x-hideme-base: &hideme-base
+  image: vexla-hideme:latest
+  build:
+    context: ./docker/hideme
+  restart: unless-stopped
+  logging: *default-logging
+  cap_add:
+    - NET_ADMIN
+  devices:
+    - /dev/net/tun:/dev/net/tun
+  sysctls:
+    - net.ipv4.conf.all.src_valid_mark=1
+    - net.ipv6.conf.all.disable_ipv6=1
+  healthcheck:
+    test:
+      [
+        "CMD-SHELL",
+        "curl -sf --max-time 8 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace | grep -q 'ip='",
+      ]
+    interval: 30s
+    timeout: 12s
+    retries: 3
+    start_period: 25s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-multidl}
+      POSTGRES_USER: ${POSTGRES_USER:-multidl}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_strong}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-multidl}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      TELEGRAM_API_ID: ${TG_API_ID}
+      TELEGRAM_API_HASH: ${TG_API_HASH}
+      TELEGRAM_LOCAL: "true"
+    volumes:
+      - tg_bot_api_data:/var/lib/telegram-bot-api
+    # Internal Docker network only (http://telegram-bot-api:8081) to avoid host port conflicts
+
+  bot:
+    image: vexla-app:latest
+    build: .
+    restart: unless-stopped
+    logging: *default-logging
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-multidl}:${POSTGRES_PASSWORD:-changeme_strong}@postgres:5432/${POSTGRES_DB:-multidl}
+      REDIS_URL: redis://redis:6379/0
+      TELEGRAM_API_URL: http://telegram-bot-api:8081
+      TELEGRAM_LOCAL_API_ENABLED: ${TELEGRAM_LOCAL_API_ENABLED:-true}
+      YTDLP_CACHE_DIR: /app/data/ytdlp_cache
+      YTDLP_POT_BASE_URL: ${YTDLP_POT_BASE_URL:-}
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "8080"
+    volumes:
+      - shared_downloads:/app/data/downloads
+      - app_uploads:/app/data/uploads
+      - ytdlp_cache:/app/data/ytdlp_cache
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf --max-time 5 http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 25s
+    command: ["python", "-m", "bot.main"]
+
+  worker:
+    image: vexla-app:latest
+    build: .
+    restart: unless-stopped
+    logging: *default-logging
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-multidl}:${POSTGRES_PASSWORD:-changeme_strong}@postgres:5432/${POSTGRES_DB:-multidl}
+      REDIS_URL: redis://redis:6379/0
+      TELEGRAM_API_URL: http://telegram-bot-api:8081
+      TELEGRAM_LOCAL_API_ENABLED: ${TELEGRAM_LOCAL_API_ENABLED:-true}
+      YTDLP_CACHE_DIR: /app/data/ytdlp_cache
+      YTDLP_POT_BASE_URL: ${YTDLP_POT_BASE_URL:-}
+    volumes:
+      - shared_downloads:/app/data/downloads
+      - app_uploads:/app/data/uploads
+      - ytdlp_cache:/app/data/ytdlp_cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["arq", "bot.worker.WorkerSettings"]
+
+  warp:
+    image: caomingjun/warp:latest
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: ["warp"]
+    environment:
+      WARP_SLEEP: 2
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - warp_data:/var/lib/cloudflare-warp
+
+  gluetun:
+    <<: *gluetun-base
+    profiles: ["gluetun"]
+    environment:
+      VPN_SERVICE_PROVIDER: ${GLUETUN_VPN_PROVIDER:-protonvpn}
+      VPN_TYPE: ${GLUETUN_VPN_TYPE:-wireguard}
+      WIREGUARD_PRIVATE_KEY: ${PROTON_WG_PRIVATE_KEY:-}
+      FREE_ONLY: ${PROTON_FREE_ONLY:-on}
+      SERVER_COUNTRIES: ${PROTON_SERVER_COUNTRIES:-Netherlands}
+      HTTPPROXY: "on"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      TZ: ${TIMEZONE:-Asia/Tehran}
+    volumes:
+      - gluetun_data:/gluetun
+
+  gluetun-2:
+    <<: *gluetun-base
+    profiles: ["gluetun2"]
+    environment:
+      VPN_SERVICE_PROVIDER: ${GLUETUN2_VPN_PROVIDER:-windscribe}
+      VPN_TYPE: ${GLUETUN2_VPN_TYPE:-wireguard}
+      WIREGUARD_PRIVATE_KEY: ${GLUETUN2_WG_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${GLUETUN2_WG_ADDRESSES:-}
+      WIREGUARD_PRESHARED_KEY: ${GLUETUN2_WG_PRESHARED_KEY:-}
+      OPENVPN_USER: ${GLUETUN2_OPENVPN_USER:-}
+      OPENVPN_PASSWORD: ${GLUETUN2_OPENVPN_PASSWORD:-}
+      FREE_ONLY: ${GLUETUN2_FREE_ONLY:-on}
+      SERVER_COUNTRIES: ${GLUETUN2_SERVER_COUNTRIES:-}
+      SERVER_REGIONS: ${GLUETUN2_SERVER_REGIONS:-}
+      HTTPPROXY: "on"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      TZ: ${TIMEZONE:-Asia/Tehran}
+    volumes:
+      - gluetun2_data:/gluetun
+
+  windscribe:
+    <<: *gluetun-base
+    profiles: ["windscribe"]
+    environment:
+      VPN_SERVICE_PROVIDER: windscribe
+      VPN_TYPE: ${WINDSCRIBE_VPN_TYPE:-wireguard}
+      WIREGUARD_PRIVATE_KEY: ${WINDSCRIBE_WG_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${WINDSCRIBE_WG_ADDRESSES:-}
+      WIREGUARD_PRESHARED_KEY: ${WINDSCRIBE_WG_PRESHARED_KEY:-}
+      OPENVPN_USER: ${WINDSCRIBE_OPENVPN_USER:-}
+      OPENVPN_PASSWORD: ${WINDSCRIBE_OPENVPN_PASSWORD:-}
+      SERVER_REGIONS: ${WINDSCRIBE_SERVER_REGIONS:-}
+      SERVER_CITIES: ${WINDSCRIBE_SERVER_CITIES:-}
+      SERVER_HOSTNAMES: ${WINDSCRIBE_SERVER_HOSTNAMES:-}
+      HTTPPROXY: "on"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      TZ: ${TIMEZONE:-Asia/Tehran}
+    volumes:
+      - windscribe_data:/gluetun
+
+  nordvpn:
+    <<: *gluetun-base
+    profiles: ["nordvpn"]
+    environment:
+      VPN_SERVICE_PROVIDER: nordvpn
+      VPN_TYPE: ${NORDVPN_VPN_TYPE:-wireguard}
+      WIREGUARD_PRIVATE_KEY: ${NORDVPN_WG_PRIVATE_KEY:-}
+      OPENVPN_USER: ${NORDVPN_OPENVPN_USER:-}
+      OPENVPN_PASSWORD: ${NORDVPN_OPENVPN_PASSWORD:-}
+      SERVER_COUNTRIES: ${NORDVPN_SERVER_COUNTRIES:-}
+      SERVER_CITIES: ${NORDVPN_SERVER_CITIES:-}
+      SERVER_HOSTNAMES: ${NORDVPN_SERVER_HOSTNAMES:-}
+      HTTPPROXY: "on"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      TZ: ${TIMEZONE:-Asia/Tehran}
+    volumes:
+      - nordvpn_data:/gluetun
+
+  opera-proxy:
+    build:
+      context: ./docker/opera-proxy
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: ["opera"]
+    command:
+      - "-bind-address=0.0.0.0:18080"
+      - "-country=${OPERA_PROXY_COUNTRY:-EU}"
+
+  psiphon:
+    build:
+      context: ./docker/psiphon
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: ["psiphon"]
+    environment:
+      PSIPHON_SOCKS_PORT: 1080
+      PSIPHON_HTTP_PORT: 8080
+      PSIPHON_REGION: ${PSIPHON_REGION:-}
+    volumes:
+      - psiphon_data:/config
+
+  hideme:
+    <<: *hideme-base
+    profiles: ["hideme"]
+    environment:
+      HIDEME_SERVER: ${HIDEME_SERVER:-free-nl}
+      HIDEME_TOKEN: ${HIDEME_TOKEN:-}
+      HIDEME_USERNAME: ${HIDEME_USERNAME:-}
+      HIDEME_PASSWORD: ${HIDEME_PASSWORD:-}
+      HIDEME_ALLOW_NETWORKS: ${HIDEME_ALLOW_NETWORKS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      HIDEME_DNS: ${HIDEME_DNS:-}
+      HIDEME_IPV4_ONLY: ${HIDEME_IPV4_ONLY:-true}
+      HIDEME_SOCKS_PORT: 1080
+    volumes:
+      - hideme_data:/config
+
+  hideme-2:
+    <<: *hideme-base
+    profiles: ["hideme2"]
+    environment:
+      HIDEME_SERVER: ${HIDEME2_SERVER:-free-us}
+      HIDEME_TOKEN: ${HIDEME2_TOKEN:-}
+      HIDEME_USERNAME: ${HIDEME2_USERNAME:-}
+      HIDEME_PASSWORD: ${HIDEME2_PASSWORD:-}
+      HIDEME_ALLOW_NETWORKS: ${HIDEME2_ALLOW_NETWORKS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      HIDEME_DNS: ${HIDEME2_DNS:-}
+      HIDEME_IPV4_ONLY: ${HIDEME2_IPV4_ONLY:-true}
+      HIDEME_SOCKS_PORT: 1080
+    volumes:
+      - hideme2_data:/config
+
+  lantern:
+    image: getlantern/lantern-headless:latest
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: ["lantern"]
+    command:
+      - "--data-path"
+      - "/data"
+      - "start"
+      - "--http-proxy-addr"
+      - "0.0.0.0:18080"
+      - "--socks-proxy-addr"
+      - "0.0.0.0:1080"
+    volumes:
+      - lantern_data:/data
+
+  geph:
+    image: icealtria/geph5-client:latest
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: ["geph"]
+    volumes:
+      - ./docker/geph/config.yml:/config.yml:ro
+
+  bgutil-pot:
+    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    restart: unless-stopped
+    init: true
+    logging: *default-logging
+    profiles: ["pot"]
+    # Internal Docker network only (http://bgutil-pot:4416) — set YTDLP_POT_BASE_URL=http://bgutil-pot:4416
+
+volumes:
+  pg_data:
+  redis_data:
+  tg_bot_api_data:
+  shared_downloads:
+  app_uploads:
+  ytdlp_cache:
+  warp_data:
+  gluetun_data:
+  gluetun2_data:
+  windscribe_data:
+  nordvpn_data:
+  psiphon_data:
+  hideme_data:
+  hideme2_data:
+  lantern_data:

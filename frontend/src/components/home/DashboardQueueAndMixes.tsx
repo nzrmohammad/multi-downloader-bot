@@ -1,0 +1,346 @@
+import { useState } from "preact/hooks";
+import { ArrowUp, History, RefreshCw, Send, X } from "lucide-preact";
+import { api } from "../../lib/api";
+import { cleanMediaTitle, cleanProviderName, fmtBytes, fmtJalaliDate } from "../../lib/format";
+import { createT, type Lang } from "../../lib/i18n";
+import { hapticImpact, hapticNotify } from "../../lib/telegram";
+import type { CommunityMixItem, DownloadJobItem, ProviderItem } from "../../types";
+import { IosTile } from "../IosTile";
+import { ProgressBar } from "../ProgressBar";
+import { PlatformBrandTile, PlatformThumb } from "../PlatformThumb";
+
+const STATUS_KEYS = {
+  queued: "status_queued",
+  downloading: "status_downloading",
+  converting: "status_converting",
+  uploading: "status_uploading",
+  deferred: "status_deferred",
+} as const;
+
+interface Props {
+  lang: Lang;
+  communityMixes: CommunityMixItem[];
+  onUpdateMixes: (fn: (prev: CommunityMixItem[]) => CommunityMixItem[]) => void;
+  activeJobs: DownloadJobItem[];
+  recentJobs: DownloadJobItem[];
+  providers?: ProviderItem[];
+  priorityQueue: boolean;
+  cancellingUid: string | null;
+  activeColor: string;
+  onCancelJob: (jobUid: string) => void;
+  onOpenArchive?: () => void;
+  onRedownloadUrl?: (url: string) => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function DashboardQueueAndMixes({
+  lang,
+  communityMixes,
+  onUpdateMixes,
+  activeJobs,
+  recentJobs,
+  providers = [],
+  priorityQueue,
+  cancellingUid,
+  activeColor,
+  onCancelJob,
+  onOpenArchive,
+  onRedownloadUrl,
+  onNotify,
+}: Props) {
+  const t = createT(lang);
+  const [sendingUid, setSendingUid] = useState<string | null>(null);
+  const [upvotingMixId, setUpvotingMixId] = useState<number | null>(null);
+
+  const SHORT_FORMAT_MAP: Record<string, string> = {
+    mp4: "MP4",
+    mp3: "MP3",
+    m4a: "M4A",
+    flac: "FLAC",
+    voice: lang === "en" ? "Voice" : "ویس",
+    video_note: lang === "en" ? "Note" : "دایره",
+    webm_sticker: lang === "en" ? "Sticker" : "استیکر",
+    gif: "GIF",
+    pdf: "PDF",
+    zip: "ZIP",
+    vertical_9_16: "9_16",
+  };
+
+  async function boostJobPriority(jobUid: string) {
+    hapticImpact("light");
+    try {
+      await api.post(`/api/user/jobs/${jobUid}/prioritize`);
+      hapticNotify("success");
+      onNotify(lang === "en" ? "Moved to higher queue priority" : "اولویت این دانلود در صف افزایش یافت");
+    } catch (err) {
+      hapticNotify("error");
+      onNotify((err as Error).message, true);
+    }
+  }
+
+  async function quickResend(jobUid: string) {
+    setSendingUid(jobUid);
+    hapticImpact("light");
+    try {
+      await api.post(`/api/user/jobs/${jobUid}/resend`);
+      hapticNotify("success");
+      onNotify(t("resend_ok"));
+    } catch (err) {
+      hapticNotify("error");
+      onNotify((err as Error).message, true);
+    } finally {
+      setSendingUid(null);
+    }
+  }
+
+  return (
+    <>
+      {communityMixes.length > 0 && (
+        <div class="glass-card rounded-card p-4 space-y-2.5">
+          <div class="font-bold text-body">{t("community_mixes_title")}</div>
+          <div class="space-y-1.5">
+            {communityMixes.slice(0, 5).map((mix) => (
+              <div key={mix.id} class="inset-box px-3 py-2 flex items-center justify-between gap-2 text-body">
+                <div class="min-w-0 flex-1">
+                  <div class="font-bold truncate">{mix.name}</div>
+                  <div class="field-hint">
+                    {mix.items_count} {lang === "en" ? "tracks" : "قطعه"} {mix.share_slug ? `· #${mix.share_slug}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={upvotingMixId === mix.id}
+                  onClick={async () => {
+                    if (upvotingMixId === mix.id) return;
+                    setUpvotingMixId(mix.id);
+                    try {
+                      const res = await api.post<{ upvotes: number; voted: boolean }>(
+                        `/api/user/collections/${mix.id}/upvote`,
+                      );
+                      onUpdateMixes((prev) =>
+                        prev.map((m) => (m.id === mix.id ? { ...m, upvotes: res.upvotes, voted: res.voted } : m)),
+                      );
+                    } catch (err) {
+                      onNotify((err as Error).message, true);
+                    } finally {
+                      setUpvotingMixId(null);
+                    }
+                  }}
+                  class={`px-2.5 py-1 rounded-control text-meta font-bold ${
+                    mix.voted ? "badge-accent" : "badge-muted"
+                  }`}
+                >
+                  {mix.upvotes}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {activeJobs.length > 0 ? (
+        <div class="glass-card rounded-card p-4 space-y-3">
+          <div class="flex items-center justify-between text-body font-bold text-secondary">
+            <span>
+              {t("queue_title")} ({activeJobs.length})
+            </span>
+            {priorityQueue && (
+              <span class="badge-warning badge-pill-md">{t("queue_vip")}</span>
+            )}
+          </div>
+          {activeJobs.map((job) => {
+            const statusKey = STATUS_KEYS[job.status as keyof typeof STATUS_KEYS];
+            const statusText = statusKey ? t(statusKey) : job.status;
+            return (
+              <div key={job.job_uid} class="inset-box p-3 space-y-2">
+                <div dir="ltr" class="flex items-center justify-between gap-2 text-body">
+                  <span class="font-semibold truncate flex-1 flex items-center gap-2 min-w-0">
+                    <span class="status-dot-pulse status-dot-ok" />
+                    <span dir="auto" class="truncate">{job.title}</span>
+                  </span>
+                  <div class="flex items-center gap-2 shrink-0">
+                    {job.queue_position && (
+                      <span class="text-meta px-1.5 py-0.5 rounded-full badge-info font-semibold tabular-nums">
+                        {t("queue_position", { pos: job.queue_position })}
+                      </span>
+                    )}
+                    <span class="text-accent font-semibold tabular-nums text-body">{job.progress}%</span>
+                    {activeJobs.length > 1 && (job.status === "queued" || job.status === "pending") && (
+                      <button
+                        type="button"
+                        onClick={() => boostJobPriority(job.job_uid)}
+                        title={lang === "en" ? "Prioritize" : "اولویت بالا"}
+                        aria-label={lang === "en" ? "Prioritize" : "اولویت بالا"}
+                        class="btn-icon-sm badge-accent"
+                      >
+                        <ArrowUp size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={cancellingUid === job.job_uid}
+                      onClick={() => onCancelJob(job.job_uid)}
+                      title={t("queue_cancel")}
+                      aria-label={t("queue_cancel")}
+                      class="btn-icon-sm badge-danger"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                </div>
+                <div dir="ltr" class="flex items-center justify-between field-hint">
+                  <span class="inline-flex items-center gap-1.5" title={job.platform}>
+                    <PlatformBrandTile
+                      platform={job.platform}
+                      accentColor={providers.find((p) => p.platform_id === job.platform)?.accent_color}
+                      sizeClass="w-4 h-4"
+                      radiusClass="rounded-md"
+                      iconSize={12}
+                    />
+                  </span>
+                  <span dir="auto">{statusText}</span>
+                </div>
+                <ProgressBar
+                  value={Math.max(8, job.progress)}
+                  size="sm"
+                  fillColor={activeColor}
+                  shimmer
+                  durationClass="duration-300"
+                />
+              </div>
+            );
+          })}
+        </div>
+      ) : recentJobs.length > 0 && (
+        <div class="glass-card rounded-card p-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="font-bold text-body flex items-center gap-2">
+              <IosTile color="blue" icon={History} size={14} />
+              <span>{t("dash_recent_title")}</span>
+            </div>
+            {onOpenArchive && (
+              <button
+                type="button"
+                onClick={() => {
+                  hapticImpact("light");
+                  onOpenArchive();
+                }}
+                class="badge-accent badge-pill-md"
+              >
+                {t("dash_view_all")}
+              </button>
+            )}
+          </div>
+          <div class="divide-y divide-subtle">
+            {recentJobs.slice(0, 3).map((job) => {
+              const cleanTitle = cleanMediaTitle(job.title);
+              const matchedProv = providers.find((p) => p.platform_id === job.platform);
+              const platformColor = matchedProv?.accent_color;
+              const platformLabel = matchedProv ? cleanProviderName(matchedProv.display_name) : job.platform.toUpperCase();
+              const fmtChip =
+                job.target_format && job.target_format !== "original"
+                  ? SHORT_FORMAT_MAP[job.target_format] || job.target_format.toUpperCase()
+                  : null;
+              return (
+                <div
+                  key={job.job_uid}
+                  dir="ltr"
+                  onClick={() => {
+                    if (onOpenArchive) {
+                      hapticImpact("light");
+                      onOpenArchive();
+                    }
+                  }}
+                  class={`py-2.5 first:pt-0.5 last:pb-0.5 flex items-center justify-between gap-2.5 text-body ${
+                    onOpenArchive ? "cursor-pointer active:opacity-80 transition" : ""
+                  }`}
+                >
+                  <PlatformThumb
+                    platform={job.platform}
+                    thumbnailUrl={job.thumbnail_url}
+                    title={cleanTitle}
+                    accentColor={platformColor}
+                    sizeClass="w-10 h-10"
+                    iconSize={20}
+                  />
+                  <div class="min-w-0 flex-1 text-left">
+                    <div dir="auto" class="font-bold truncate text-left bidi-plain">
+                      {cleanTitle}
+                    </div>
+                    <div class="field-hint flex items-center gap-1.5 flex-wrap mt-0.5 tabular-nums">
+                      <span title={platformLabel} aria-label={platformLabel} class="inline-flex shrink-0">
+                        <PlatformBrandTile
+                          platform={job.platform}
+                          accentColor={platformColor}
+                          sizeClass="w-4 h-4"
+                          radiusClass="rounded-md"
+                          iconSize={12}
+                        />
+                      </span>
+                      {job.file_size_bytes > 0 && (
+                        <>
+                          <span>-</span>
+                          <span dir="ltr" class="tabular-nums font-semibold">{fmtBytes(job.file_size_bytes)}</span>
+                        </>
+                      )}
+                      {job.created_at && (
+                        <>
+                          <span>-</span>
+                          <span dir="ltr" class="tabular-nums">{fmtJalaliDate(job.created_at, lang)}</span>
+                        </>
+                      )}
+                      {fmtChip && (
+                        <>
+                          <span>-</span>
+                          <span class="font-bold text-accent whitespace-nowrap">{fmtChip}</span>
+                        </>
+                      )}
+                      {!job.has_file_id && job.platform === "adult" && (
+                        <span class="badge-warning badge-pill">
+                          {lang === "en" ? "Auto-removed" : "حذف خودکار"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {job.has_file_id ? (
+                    <button
+                      type="button"
+                      disabled={sendingUid === job.job_uid}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        quickResend(job.job_uid);
+                      }}
+                      title={t("resend_btn")}
+                      aria-label={t("resend_btn")}
+                      class="btn-icon badge-accent"
+                    >
+                      <Send size={14} />
+                    </button>
+                  ) : job.source_url && onRedownloadUrl ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        hapticImpact("light");
+                        onRedownloadUrl(job.source_url);
+                      }}
+                      title={lang === "en" ? "Re-download" : "دانلود مجدد"}
+                      aria-label={lang === "en" ? "Re-download" : "دانلود مجدد"}
+                      class="btn-icon badge-warning"
+                    >
+                      <RefreshCw size={14} />
+                    </button>
+                  ) : (
+                    <span class="btn-icon badge-muted opacity-45">
+                      <Send size={14} />
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,724 @@
+import { useRef, useState } from "preact/hooks";
+import {
+  AlertTriangle,
+  Ban,
+  CalendarClock,
+  CloudUpload,
+  Download,
+  FolderPlus,
+  MoreHorizontal,
+  Pause,
+  Play,
+  RefreshCw,
+  Send,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-preact";
+import { PlatformBrandTile, PlatformThumb } from "../PlatformThumb";
+import { cleanMediaTitle, cleanProviderName, fmtBytes, fmtDuration, fmtJalaliDate } from "../../lib/format";
+import { createT, type Lang } from "../../lib/i18n";
+import { hapticImpact } from "../../lib/telegram";
+import type { DownloadJobItem, ProviderItem } from "../../types";
+
+export type ArchiveViewMode = "card" | "grid" | "list";
+
+export function resolveMediaTypeLabel(job: DownloadJobItem, lang: Lang, formatLabels: Record<string, string>): string {
+  if (job.target_format && job.target_format !== "original") {
+    return formatLabels[job.target_format] || job.target_format;
+  }
+  const mt = (job.media_type || "").toLowerCase();
+  if (lang === "en") {
+    if (mt === "video") return "Video";
+    if (mt === "audio") return "Audio";
+    if (mt === "voice") return "Voice";
+    if (mt === "video_note") return "Video Note";
+    if (mt === "photo") return "Photo";
+    if (mt === "animation") return "GIF";
+    if (mt === "sticker") return "Sticker";
+    if (mt === "document") return "Document";
+    return "Original";
+  }
+  if (mt === "video") return "ویدیو";
+  if (mt === "audio") return "فایل صوتی";
+  if (mt === "voice") return "ویس";
+  if (mt === "video_note") return "ویدیو دایره‌ای";
+  if (mt === "photo") return "تصویر";
+  if (mt === "animation") return "گیف متحرک";
+  if (mt === "sticker") return "استیکر";
+  if (mt === "document") return "سند";
+  return "فایل اصلی";
+}
+
+export function EqualizerBars() {
+  return (
+    <span class="eq-bars" aria-hidden="true">
+      <span class="eq-bar" />
+      <span class="eq-bar" />
+      <span class="eq-bar" />
+    </span>
+  );
+}
+
+interface Props {
+  job: DownloadJobItem;
+  viewMode: ArchiveViewMode;
+  providers: ProviderItem[];
+  formatLabels: Record<string, string>;
+  lang: Lang;
+  isPlayingThis: boolean;
+  playable: boolean;
+  sendingUid: string | null;
+  downloadingUid: string | null;
+  retryingUid?: string | null;
+  selectMode: boolean;
+  isSelected: boolean;
+  canQuickAddCol: boolean;
+  colBusy: boolean;
+  onToggleSelect: () => void;
+  onTogglePlay: () => void;
+  onResend: () => void;
+  onDownload: () => void;
+  onRetry?: () => void;
+  onTryMp3?: () => void;
+  onQuickAddCol: () => void;
+  onSchedule: () => void;
+  onExportCloud: () => void;
+  onMediaTools?: () => void;
+  onReconvert?: (targetFormat: "mp3" | "ringtone" | "vertical_9_16" | "gif") => void;
+  onOpenError: () => void;
+}
+
+export function ArchiveJobCard({
+  job,
+  viewMode,
+  providers,
+  formatLabels,
+  lang,
+  isPlayingThis,
+  playable,
+  sendingUid,
+  downloadingUid,
+  retryingUid = null,
+  selectMode,
+  isSelected,
+  canQuickAddCol,
+  colBusy,
+  onToggleSelect,
+  onTogglePlay,
+  onResend,
+  onDownload,
+  onRetry,
+  onTryMp3,
+  onQuickAddCol,
+  onSchedule,
+  onExportCloud,
+  onMediaTools,
+  onReconvert,
+  onOpenError,
+}: Props) {
+  const t = createT(lang);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [swipeX, setSwipeX] = useState(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cleanTitle = cleanMediaTitle(job.title);
+  const matchedProv = providers.find((p) => p.platform_id === job.platform);
+  const platformColor = matchedProv?.accent_color || "var(--accent)";
+  const platformLabel = matchedProv ? cleanProviderName(matchedProv.display_name) : job.platform.toUpperCase();
+  const typeLabel = resolveMediaTypeLabel(job, lang, formatLabels);
+  const isFailed = job.status === "failed";
+  const isSizeLimitError = isFailed && /size|limit|حجم/i.test(job.error_message || "");
+  const isCancelled = job.status === "cancelled";
+  const isAutoDeleted = job.status === "done" && job.platform === "adult_18" && !job.has_file_id;
+  const hasMoreActions = job.has_file_id;
+  const savedPct =
+    job.original_size_bytes && job.file_size_bytes > 0 && job.original_size_bytes > job.file_size_bytes
+      ? Math.round(((job.original_size_bytes - job.file_size_bytes) / job.original_size_bytes) * 100)
+      : 0;
+
+  if (viewMode === "grid") {
+    return (
+      <div
+        class={`glass-card rounded-card overflow-hidden flex flex-col min-w-0 transition ${
+          isPlayingThis ? "archive-playing-ring" : ""
+        } ${selectMode && isSelected ? "ring-2 ring-accent" : ""}`}
+        onClick={() => {
+          if (selectMode && job.has_file_id) onToggleSelect();
+        }}
+      >
+        <div class="relative aspect-square w-full bg-inset overflow-hidden">
+          {job.thumbnail_url ? (
+            <img src={job.thumbnail_url} alt={cleanTitle} loading="lazy" decoding="async" class="w-full h-full object-cover" />
+          ) : (
+            <div class="w-full h-full flex items-center justify-center">
+              <PlatformBrandTile
+                platform={job.platform}
+                accentColor={platformColor}
+                sizeClass="w-12 h-12"
+                radiusClass="rounded-2xl"
+                iconSize={20}
+              />
+            </div>
+          )}
+          <div class="absolute inset-0 playlist-cover-scrim pointer-events-none" />
+
+          {/* Top-left platform badge */}
+          <span
+            dir="ltr"
+            title={platformLabel}
+            class="absolute top-2 start-2 inline-flex items-center justify-center shadow-sm"
+          >
+            <PlatformBrandTile
+              platform={job.platform}
+              accentColor={platformColor}
+              sizeClass="w-5 h-5"
+              radiusClass="rounded-lg"
+              iconSize={12}
+            />
+          </span>
+
+          {/* Top-right select check or error icon */}
+          {selectMode && job.has_file_id ? (
+            <span
+              class={`absolute top-2 end-2 w-5 h-5 rounded-full flex items-center justify-center text-badge font-semibold ${
+                isSelected ? "bg-accent-solid text-on-accent" : "badge-muted"
+              }`}
+            >
+              {isSelected ? "•" : ""}
+            </span>
+          ) : isFailed ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenError();
+              }}
+              aria-label="Error details"
+              class="absolute top-2 end-2 btn-icon-xs badge-danger "
+            >
+              <AlertTriangle size={12} />
+            </button>
+          ) : isCancelled ? (
+            <span
+              aria-label="Cancelled"
+              class="absolute top-2 end-2 btn-icon-xs badge-warning "
+            >
+              <Ban size={12} />
+            </span>
+          ) : isAutoDeleted ? (
+            <span
+              aria-label="Auto-Deleted"
+              class="absolute top-2 end-2 btn-icon-xs badge-info "
+            >
+              <Trash2 size={12} />
+            </span>
+          ) : null}
+
+          {/* Center play button / equalizer */}
+          {playable && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                hapticImpact("light");
+                onTogglePlay();
+              }}
+              aria-label={t("player_play")}
+              class="absolute bottom-2 end-2 btn-icon text-on-accent shadow-md"
+              style={{ backgroundColor: isPlayingThis ? "var(--accent-solid)" : "var(--overlay-scrim-strong)" }}
+            >
+              {isPlayingThis ? <EqualizerBars /> : <Play size={14} />}
+            </button>
+          )}
+
+          {/* Bottom-left compact type chip */}
+          <span
+            dir="auto"
+            class="absolute bottom-2 start-2 px-1.5 py-0.5 rounded-lg text-badge font-bold text-on-accent max-w-[65%] truncate"
+            style={{ backgroundColor: "var(--overlay-scrim-strong)" }}
+          >
+            {typeLabel}
+          </span>
+        </div>
+
+        <div class="p-2.5 flex-1 flex flex-col justify-between gap-2">
+          <div dir="auto" class="text-meta font-bold truncate text-left bidi-plain">
+            {cleanTitle}
+          </div>
+          <div dir="ltr" class="flex items-center justify-between gap-1.5">
+            <span class="text-badge font-semibold text-secondary tabular-nums truncate">
+              {job.file_size_bytes > 0 ? fmtBytes(job.file_size_bytes) : "—"}
+            </span>
+            {job.has_file_id && (
+              <button
+                type="button"
+                disabled={sendingUid === job.job_uid}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onResend();
+                }}
+                aria-label={t("resend_btn")}
+                class="btn-icon-sm badge-accent"
+              >
+                <Send size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === "list") {
+    return (
+      <div
+        dir="ltr"
+        onClick={() => {
+          if (selectMode && job.has_file_id) onToggleSelect();
+        }}
+        class={`archive-spine-card glass-card rounded-card ps-3 pe-2.5 py-2 flex items-center gap-2.5 transition ${
+          isPlayingThis ? "archive-playing-ring" : ""
+        } ${selectMode && job.has_file_id ? "cursor-pointer" : ""}`}
+      >
+        <span class="archive-accent-spine" style={{ backgroundColor: platformColor }} aria-hidden="true" />
+        {selectMode && job.has_file_id && (
+          <span
+            class={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 text-badge font-semibold ${
+              isSelected ? "bg-accent-solid text-on-accent" : "inset-box text-secondary"
+            }`}
+          >
+            {isSelected ? "•" : ""}
+          </span>
+        )}
+        <div class="relative w-10 h-10 rounded-control overflow-hidden shrink-0">
+          <PlatformThumb
+            platform={job.platform}
+            thumbnailUrl={job.thumbnail_url}
+            title={cleanTitle}
+            accentColor={platformColor}
+            sizeClass="w-10 h-10"
+            iconSize={16}
+          />
+          {playable && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                hapticImpact("light");
+                onTogglePlay();
+              }}
+              aria-label={t("player_play")}
+              class="absolute inset-0 flex items-center justify-center text-on-accent"
+              style={{ backgroundColor: isPlayingThis ? "var(--accent-scrim)" : "var(--overlay-scrim)" }}
+            >
+              {isPlayingThis ? <EqualizerBars /> : <Play size={14} />}
+            </button>
+          )}
+        </div>
+
+        <div class="min-w-0 flex-1 text-left">
+          <div dir="auto" class="text-body font-bold truncate bidi-plain">
+            {cleanTitle}
+          </div>
+          <div class="text-badge text-secondary flex items-center gap-1.5 mt-0.5 tabular-nums truncate">
+            <PlatformBrandTile
+              platform={job.platform}
+              accentColor={platformColor}
+              sizeClass="w-3.5 h-3.5"
+              radiusClass="rounded"
+              iconSize={12}
+            />
+            {job.file_size_bytes > 0 && <bdi dir="ltr">{fmtBytes(job.file_size_bytes)}</bdi>}
+            <span aria-hidden="true">·</span>
+            <bdi class="truncate">{typeLabel}</bdi>
+          </div>
+        </div>
+
+        {isFailed ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenError();
+            }}
+            class="badge-danger badge-pill shrink-0"
+          >
+            {job.error_message || "Error"}
+          </button>
+        ) : isCancelled ? (
+          <span class="badge-warning badge-pill shrink-0">
+            <Ban size={12} class="shrink-0" />
+            <span>Cancelled</span>
+          </span>
+        ) : isAutoDeleted ? (
+          <span class="badge-info badge-pill shrink-0">
+            <Trash2 size={12} class="shrink-0" />
+            <span>Auto-Deleted</span>
+          </span>
+        ) : job.has_file_id ? (
+          <button
+            type="button"
+            disabled={sendingUid === job.job_uid}
+            onClick={(e) => {
+              e.stopPropagation();
+              onResend();
+            }}
+            aria-label={t("resend_btn")}
+            class="btn-icon badge-accent"
+          >
+            <Send size={12} />
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
+  // Default Refined "card" mode with sleek 3px accent spine + clean simplified action bar
+  return (
+    <div
+      class={`archive-spine-card glass-card rounded-card ps-4 pe-3.5 py-3 space-y-2.5 transition-colors ${
+        isPlayingThis ? "archive-playing-ring" : ""
+      }`}
+      style={swipeX !== 0 ? { transform: `translateX(${swipeX}px)`, transition: "none" } : undefined}
+      onTouchStart={(e) => {
+        if (selectMode || !job.has_file_id || e.touches.length !== 1) return;
+        touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      }}
+      onTouchMove={(e) => {
+        const start = touchStartRef.current;
+        if (!start || !job.has_file_id) return;
+        const dx = e.touches[0].clientX - start.x;
+        const dy = e.touches[0].clientY - start.y;
+        if (Math.abs(dx) > Math.abs(dy) * 1.4 && Math.abs(dx) > 10) {
+          setSwipeX(Math.max(-72, Math.min(72, dx)));
+        }
+      }}
+      onTouchEnd={() => {
+        if (Math.abs(swipeX) >= 62 && job.has_file_id) {
+          hapticImpact("medium");
+          onResend();
+        }
+        touchStartRef.current = null;
+        setSwipeX(0);
+      }}
+    >
+      <span class="archive-accent-spine" style={{ backgroundColor: platformColor }} aria-hidden="true" />
+
+      {/* Body: 56px Thumbnail with corner platform tile + clean metadata */}
+      <div
+        dir="ltr"
+        onClick={() => {
+          if (selectMode && job.has_file_id) onToggleSelect();
+        }}
+        class={`flex items-start gap-3 ${selectMode && job.has_file_id ? "cursor-pointer" : ""}`}
+      >
+        {selectMode && job.has_file_id && (
+          <span
+            class={`mt-4 w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-badge font-semibold ${
+              isSelected ? "bg-accent-solid text-on-accent" : "inset-box text-secondary"
+            }`}
+          >
+            {isSelected ? "•" : ""}
+          </span>
+        )}
+        <div class="relative w-14 h-14 rounded-card shrink-0">
+          <div class="w-14 h-14 rounded-card overflow-hidden">
+            <PlatformThumb
+              platform={job.platform}
+              thumbnailUrl={job.thumbnail_url}
+              title={cleanTitle}
+              accentColor={platformColor}
+              sizeClass="w-14 h-14"
+              iconSize={24}
+            />
+          </div>
+          {playable && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                hapticImpact("light");
+                onTogglePlay();
+              }}
+              aria-label={t("player_play")}
+              class="absolute inset-0 rounded-card flex items-center justify-center text-on-accent"
+              style={{ backgroundColor: isPlayingThis ? "var(--accent-scrim)" : "var(--overlay-scrim)" }}
+            >
+              {isPlayingThis ? <EqualizerBars /> : <Play size={16} />}
+            </button>
+          )}
+          <span
+            title={platformLabel}
+            class="absolute -bottom-1 -right-1 ring-2 ring-card rounded-md inline-flex"
+          >
+            <PlatformBrandTile
+              platform={job.platform}
+              accentColor={platformColor}
+              sizeClass="w-4 h-4"
+              radiusClass="rounded-md"
+              iconSize={12}
+            />
+          </span>
+        </div>
+
+        <div class="min-w-0 flex-1 space-y-1 text-start pt-0.5">
+          <div class="font-semibold text-body leading-snug line-clamp-2 break-words">
+            <bdi>{cleanTitle}</bdi>
+          </div>
+          <div class="field-hint flex items-center gap-1.5 flex-wrap tabular-nums">
+            <bdi dir="ltr" class="tabular-nums">{fmtJalaliDate(job.created_at, lang)}</bdi>
+            {job.file_size_bytes > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                {savedPct >= 5 && job.original_size_bytes ? (
+                  <bdi dir="ltr" class="inline-flex items-center gap-1 tabular-nums">
+                    <span class="line-through opacity-70">{fmtBytes(job.original_size_bytes)}</span>
+                    <span>→</span>
+                    <span>{fmtBytes(job.file_size_bytes)}</span>
+                    <span class="badge-success badge-pill">-{savedPct}%</span>
+                  </bdi>
+                ) : (
+                  <bdi dir="ltr">{fmtBytes(job.file_size_bytes)}</bdi>
+                )}
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <bdi>{typeLabel}</bdi>
+            {job.from_cache && (
+              <span class="badge-success badge-pill">
+                {lang === "en" ? "Cached" : "آنی"}
+              </span>
+            )}
+            {job.duration_sec && job.duration_sec > 0 && (
+              <span dir="ltr" class="badge-muted badge-pill tabular-nums">
+                {fmtDuration(job.duration_sec)}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Simplified Action Bar: Play + Download + More (•••) on Left, Resend on Right */}
+      {(playable || job.has_file_id) && (
+        <div class="space-y-2 pt-2 border-t border-subtle">
+          <div dir="ltr" class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              {playable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticImpact("light");
+                    onTogglePlay();
+                  }}
+                  title={t("player_play")}
+                  aria-label={t("player_play")}
+                  class={`btn-icon ${
+                    isPlayingThis ? "bg-accent-solid text-on-accent" : "badge-music"
+                  }`}
+                >
+                  {isPlayingThis ? <Pause size={14} /> : <Play size={14} />}
+                </button>
+              )}
+              {job.has_file_id && (
+                <button
+                  type="button"
+                  disabled={downloadingUid === job.job_uid}
+                  onClick={onDownload}
+                  title={t("download_start_btn")}
+                  aria-label={t("download_start_btn")}
+                  class="btn-icon badge-success disabled:opacity-50"
+                >
+                  <Download size={14} />
+                </button>
+              )}
+              {hasMoreActions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticImpact("light");
+                    setMenuOpen((v) => !v);
+                  }}
+                  aria-label="More actions"
+                  class={`btn-icon transition ${
+                    menuOpen ? "bg-accent-solid text-on-accent" : "badge-muted"
+                  }`}
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+              )}
+            </div>
+
+            {job.has_file_id && (
+              <button
+                type="button"
+                disabled={sendingUid === job.job_uid}
+                onClick={onResend}
+                class="px-3 py-1.5 rounded-control bg-accent-soft text-accent text-meta font-bold flex items-center gap-1 shrink-0"
+              >
+                <Send size={12} />
+                <span>{t("resend_btn")}</span>
+              </button>
+            )}
+          </div>
+
+          {menuOpen && job.has_file_id && (
+            <div class="pt-2 border-t border-subtle space-y-2 anim-pop">
+              <div class={`grid gap-1.5 ${canQuickAddCol ? "grid-cols-3" : "grid-cols-2"}`}>
+                {canQuickAddCol && (
+                  <button
+                    type="button"
+                    disabled={colBusy}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onQuickAddCol();
+                    }}
+                    class="rounded-control py-2 px-2 text-meta font-bold flex items-center justify-center gap-1.5 badge-accent transition active:scale-95"
+                  >
+                    <FolderPlus size={14} class="shrink-0" />
+                    <span class="truncate">{lang === "en" ? "Playlist" : "پلی‌لیست"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onSchedule();
+                  }}
+                  class="rounded-control py-2 px-2 text-meta font-bold flex items-center justify-center gap-1.5 badge-warning transition active:scale-95"
+                >
+                  <CalendarClock size={14} class="shrink-0" />
+                  <span class="truncate">{lang === "en" ? "Schedule" : "زمان‌بندی"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onExportCloud();
+                  }}
+                  class="rounded-control py-2 px-2 text-meta font-bold flex items-center justify-center gap-1.5 badge-info transition active:scale-95"
+                >
+                  <CloudUpload size={14} class="shrink-0" />
+                  <span class="truncate">{lang === "en" ? "Cloud Link" : "فضای ابری"}</span>
+                </button>
+                {onMediaTools && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onMediaTools();
+                    }}
+                    class="rounded-control py-2 px-2 text-meta font-bold flex items-center justify-center gap-1.5 inset-box transition active:scale-95"
+                  >
+                    <SlidersHorizontal size={14} class="shrink-0" />
+                    <span class="truncate">
+                      {(job.target_format || "").toLowerCase() === "zip"
+                        ? lang === "en"
+                          ? "Archive Info"
+                          : "جزئیات بسته"
+                        : job.media_type === "video"
+                          ? lang === "en"
+                            ? "Specs / Teaser"
+                            : "جزئیات / تیزر"
+                          : lang === "en"
+                            ? "File Specs"
+                            : "جزئیات فایل"}
+                    </span>
+                  </button>
+                )}
+              </div>
+              {onReconvert && (
+                <div class="space-y-1">
+                  <div class="text-badge font-bold text-secondary px-0.5">
+                    {lang === "en" ? "Quick Convert" : "تبدیل سریع"}
+                  </div>
+                  <div class="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        ["mp3", "MP3"],
+                        ["gif", "GIF"],
+                        ["ringtone", lang === "en" ? "30s" : "رینگتون"],
+                        ["vertical_9_16", "9:16"],
+                      ] as const
+                    ).map(([fmtId, fmtLbl]) => (
+                      <button
+                        key={fmtId}
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onReconvert(fmtId);
+                        }}
+                        class="inset-box py-1.5 text-meta font-bold text-center truncate text-primary hover:border-accent transition active:scale-95"
+                      >
+                        {fmtLbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(isFailed || isCancelled || isAutoDeleted) && (
+        <div dir="ltr" class="pt-2 border-t border-subtle flex items-center justify-between gap-2 flex-wrap">
+          {isFailed ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  hapticImpact("light");
+                  onOpenError();
+                }}
+                dir="auto"
+                class="badge-danger badge-pill inline-flex items-center gap-1 transition-colors active:scale-95 min-w-0"
+              >
+                <AlertTriangle size={12} class="shrink-0" />
+                <span class="truncate">{job.error_message || "Error"}</span>
+              </button>
+              {job.source_url && (isSizeLimitError && onTryMp3 ? (
+                <button
+                  type="button"
+                  disabled={retryingUid === job.job_uid}
+                  onClick={() => {
+                    hapticImpact("light");
+                    onTryMp3();
+                  }}
+                  dir="ltr"
+                  class="px-3 py-1 rounded-full badge-info text-badge font-semibold inline-flex items-center gap-1 shrink-0 transition-colors active:scale-95 disabled:opacity-50"
+                >
+                  <RefreshCw size={12} class={retryingUid === job.job_uid ? "animate-spin" : ""} />
+                  <span>Try MP3</span>
+                </button>
+              ) : onRetry ? (
+                <button
+                  type="button"
+                  disabled={retryingUid === job.job_uid}
+                  onClick={() => {
+                    hapticImpact("light");
+                    onRetry();
+                  }}
+                  dir="ltr"
+                  class="px-3 py-1 rounded-full badge-accent text-badge font-semibold inline-flex items-center gap-1 shrink-0 transition-colors active:scale-95 disabled:opacity-50"
+                >
+                  <RefreshCw size={12} class={retryingUid === job.job_uid ? "animate-spin" : ""} />
+                  <span>Retry</span>
+                </button>
+              ) : null)}
+            </>
+          ) : isCancelled ? (
+            <span dir="ltr" class="badge-warning badge-pill inline-flex items-center gap-1">
+              <Ban size={12} class="shrink-0" />
+              <span>Cancelled</span>
+            </span>
+          ) : (
+            <span dir="ltr" class="badge-info badge-pill inline-flex items-center gap-1">
+              <Trash2 size={12} class="shrink-0" />
+              <span>Auto-Deleted</span>
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

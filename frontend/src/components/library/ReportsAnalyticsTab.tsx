@@ -1,0 +1,466 @@
+import { useState } from "preact/hooks";
+import { ProgressBar } from "../ProgressBar";
+import {
+  Activity,
+  Award,
+  BarChart3,
+  Flame,
+  Gift,
+  Moon,
+  Sun,
+  Sunrise,
+  Sunset,
+  Trophy,
+  Zap,
+} from "lucide-preact";
+import { IosTile } from "../IosTile";
+import { SegmentedBar } from "../settings/SettingControls";
+import { buildSmoothPath } from "../../lib/charts";
+import { fmtBytes } from "../../lib/format";
+import type { Lang } from "../../lib/i18n";
+import { hapticImpact } from "../../lib/telegram";
+import type {
+  MePayload,
+  ReportsHubPeakBucket,
+  ReportsHubTimeOfDayItem,
+  UserReportsHubPayload,
+  WheelQuestItem,
+} from "../../types";
+
+type PeakRange = "today" | "yesterday" | "combined";
+type LeaderPeriod = "daily" | "yesterday" | "7d" | "30d" | "monthly";
+
+interface Props {
+  hub: UserReportsHubPayload;
+  me: MePayload | null;
+  weeklyQuests?: WheelQuestItem[];
+  lang: Lang;
+}
+
+const TOD_META = {
+  night: { labelFa: "بامداد", labelEn: "Night", range: "00-06", icon: Moon, color: "indigo" as const },
+  morning: { labelFa: "صبح", labelEn: "Morning", range: "06-12", icon: Sunrise, color: "amber" as const },
+  afternoon: { labelFa: "عصر", labelEn: "Afternoon", range: "12-18", icon: Sun, color: "amber" as const },
+  evening: { labelFa: "شب", labelEn: "Evening", range: "18-24", icon: Sunset, color: "pink" as const },
+};
+
+function PeakAreaChart({ bucket, lang }: { bucket: ReportsHubPeakBucket; lang: Lang }) {
+  const hasData = bucket.series.some((p) => p.count > 0 || p.bytes > 0);
+  if (!hasData) {
+    return (
+      <div class="inset-box py-8 px-4 text-center space-y-2">
+        <div class="flex justify-center">
+          <IosTile color="blue" icon={BarChart3} size={20} />
+        </div>
+        <div class="text-body font-bold text-primary">
+          {lang === "en" ? "No peak activity recorded yet" : "داده‌ای برای ساعات اوج مصرف ثبت نشده است"}
+        </div>
+        <div class="field-hint">
+          {lang === "en"
+            ? "Activity appears automatically after your downloads."
+            : "با انجام دانلود، نمودار ساعتی به‌صورت خودکار پر می‌شود."}
+        </div>
+      </div>
+    );
+  }
+
+  const useBytes = bucket.series.some((p) => p.bytes > 0);
+  const vals = bucket.series.map((p) => (useBytes ? p.bytes : p.count));
+  const maxVal = Math.max(1, ...vals);
+  const w = 320;
+  const h = 132;
+  const padL = 6;
+  const padR = 6;
+  const padT = 14;
+  const padB = 8;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+  const pts = vals.map((v, i) => ({
+    x: padL + (i / 23) * innerW,
+    y: padT + innerH - (v / maxVal) * innerH,
+  }));
+  const linePath = buildSmoothPath(pts);
+  const areaPath = `${linePath} L ${pts[pts.length - 1].x} ${h - padB} L ${pts[0].x} ${h - padB} Z`;
+  const tickLabels = [0, 4, 8, 12, 16, 20, 22];
+
+  return (
+    <div dir="ltr" class="space-y-1.5">
+      <div class="flex items-stretch gap-2">
+        <div class="flex flex-col justify-between text-badge text-secondary tabular-nums pb-1 pt-2 shrink-0 w-10 text-right">
+          <span>{useBytes ? fmtBytes(maxVal) : maxVal}</span>
+          <span>{useBytes ? fmtBytes(Math.round(maxVal / 2)) : Math.round(maxVal / 2)}</span>
+          <span>{useBytes ? "0 B" : "0"}</span>
+        </div>
+        <div class="flex-1 min-w-0">
+          <svg viewBox={`0 0 ${w} ${h}`} class="w-full h-32 overflow-visible" role="img" aria-label="Peak hours chart">
+            <defs>
+              <linearGradient id="mpPeakGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.4" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+            <line x1={padL} y1={padT} x2={w - padR} y2={padT} stroke="var(--border-subtle)" strokeDasharray="3 3" />
+            <line x1={padL} y1={padT + innerH / 2} x2={w - padR} y2={padT + innerH / 2} stroke="var(--border-subtle)" strokeDasharray="3 3" />
+            <line x1={padL} y1={h - padB} x2={w - padR} y2={h - padB} stroke="var(--border-subtle)" />
+            <path d={areaPath} fill="url(#mpPeakGrad)" />
+            <path d={linePath} fill="none" stroke="var(--accent)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+            {pts.map((pt, idx) =>
+              vals[idx] > 0 ? (
+                <circle
+                  key={idx}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={bucket.series[idx].label === bucket.peak_label ? 3.5 : 2}
+                  fill={bucket.series[idx].label === bucket.peak_label ? "var(--status-warning)" : "var(--bg-card)"}
+                  stroke={bucket.series[idx].label === bucket.peak_label ? "var(--status-warning)" : "var(--accent)"}
+                  strokeWidth="1.6"
+                />
+              ) : null,
+            )}
+          </svg>
+          <div class="flex items-center justify-between text-badge text-secondary tabular-nums px-0.5 mt-0.5">
+            {tickLabels.map((hr) => (
+              <span key={hr}>{`${String(hr).padStart(2, "0")}:00`}</span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ReportsAnalyticsTab({ hub, me, weeklyQuests = [], lang }: Props) {
+  const [peakRange, setPeakRange] = useState<PeakRange>("yesterday");
+  const [leaderPeriod, setLeaderPeriod] = useState<LeaderPeriod>("7d");
+
+  const { analytics } = hub;
+  const activePeak = analytics.peak_hours[peakRange];
+  const activeTod: ReportsHubTimeOfDayItem[] = analytics.time_of_day[peakRange];
+  const activeLb = analytics.leaderboard[leaderPeriod];
+  const maxLbBytes = Math.max(1, ...activeLb.entries.map((e) => e.bytes || e.count));
+  const useLbBytes = activeLb.entries.some((e) => e.bytes > 0);
+  const f = analytics.forecast;
+
+  return (
+    <div class="space-y-3 anim-fade-up">
+      {/* My Gifts & Streaks Card (Remna Hub Image 3 style) */}
+      <div class="glass-card rounded-card p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <IosTile color="pink" icon={Gift} size={14} />
+            <span class="font-semibold text-body truncate">
+              {lang === "en" ? "My Rewards & Activity" : "هدایا و دستاوردهای من"}
+            </span>
+          </div>
+          <span class="badge-success badge-pill tabular-nums shrink-0">
+            {f.success_rate_pct}% {lang === "en" ? "success" : "موفق"}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2">
+          <div class="inset-box p-2.5 text-center space-y-0.5">
+            <div class="text-badge text-secondary">
+              {lang === "en" ? "Bonus DL" : "دانلود اضافه"}
+            </div>
+            <div dir="ltr" class="text-body font-semibold text-accent tabular-nums">
+              {f.extra_quota_balance}
+            </div>
+          </div>
+          <div class="inset-box p-2.5 text-center space-y-0.5">
+            <div class="text-badge text-secondary">
+              {lang === "en" ? "Total Volume" : "حجم کل"}
+            </div>
+            <div dir="ltr" class="text-body font-semibold text-status-success tabular-nums">
+              {f.all_time_bytes > 0 ? fmtBytes(f.all_time_bytes) : "—"}
+            </div>
+          </div>
+          <div class="inset-box p-2.5 text-center space-y-0.5">
+            <div class="text-badge text-secondary">
+              {lang === "en" ? "All Jobs" : "کل دانلودها"}
+            </div>
+            <div dir="ltr" class="text-body font-semibold text-status-warning tabular-nums">
+              {f.all_time_count}
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-meta">
+          <div class="inset-box px-3 py-2 flex items-center justify-between gap-2">
+            <span class="inline-flex items-center gap-1.5 font-bold text-secondary">
+              <Flame size={14} class="text-status-warning shrink-0" />
+              <span>{lang === "en" ? "Streak" : "تداوم روزانه"}</span>
+            </span>
+            <span class="font-semibold tabular-nums">
+              {f.streak_days} {lang === "en" ? "d" : "روز"}
+            </span>
+          </div>
+          <div class="inset-box px-3 py-2 flex items-center justify-between gap-2">
+            <span class="inline-flex items-center gap-1.5 font-bold text-secondary">
+              <Trophy size={14} class="text-status-info shrink-0" />
+              <span>{lang === "en" ? "Best" : "بهترین رکورد"}</span>
+            </span>
+            <span class="font-semibold tabular-nums">
+              {f.streak_best} {lang === "en" ? "d" : "روز"}
+            </span>
+          </div>
+        </div>
+
+        {analytics.cache_savings && (
+          <div class="inset-box px-3 py-2.5 flex items-center justify-between gap-2 text-meta">
+            <span class="inline-flex items-center gap-1.5 font-bold text-status-success min-w-0">
+              <Zap size={14} class="shrink-0" />
+              <span class="truncate">
+                {lang === "en" ? "Instant Cache Savings" : "صرفه‌جویی از کش آنی"}
+              </span>
+            </span>
+            <span dir="ltr" class="font-semibold tabular-nums text-status-success shrink-0">
+              {analytics.cache_savings.cached_count}× ({fmtBytes(analytics.cache_savings.saved_bytes)})
+            </span>
+          </div>
+        )}
+
+        {weeklyQuests.length > 0 && (
+          <div class="space-y-2 pt-2 border-t border-subtle">
+            <div class="flex items-center justify-between text-meta font-bold">
+              <span class="flex items-center gap-1.5">
+                <Award size={12} class="text-accent" />
+                <span>{lang === "en" ? "Weekly Quests" : "مأموریت‌های هفتگی"}</span>
+              </span>
+              <span dir="ltr" class="badge-muted badge-pill tabular-nums">
+                {weeklyQuests.filter((q) => q.done).length} / {weeklyQuests.length}
+              </span>
+            </div>
+            {weeklyQuests.map((q) => {
+              const pct = q.target > 0 ? Math.min(100, Math.round((q.progress / q.target) * 100)) : 0;
+              return (
+                <div key={q.id} class="inset-box p-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2 text-meta">
+                    <span class="font-bold truncate">{lang === "en" ? q.title_en : q.title_fa}</span>
+                    <span
+                      dir="ltr"
+                      class={`px-1.5 py-0.5 rounded-full text-badge font-bold tabular-nums shrink-0 ${
+                        q.done ? "badge-success" : "badge-muted"
+                      }`}
+                    >
+                      {q.progress}/{q.target}
+                    </span>
+                  </div>
+                  <ProgressBar value={pct} size="sm" tone={q.done ? "success" : "warning"} />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Smart Usage Forecast Card (Remna Hub Image 4 style) */}
+      <div class="glass-card rounded-card p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <IosTile color="cyan" icon={Activity} size={14} />
+            <span class="font-semibold text-body truncate">
+              {lang === "en" ? "Smart Usage Forecast" : "پیش‌بینی هوشمند مصرف"}
+            </span>
+          </div>
+          <span dir="ltr" class="text-meta font-semibold text-accent tabular-nums">
+            {f.avg_3d_bytes > 0 ? fmtBytes(f.avg_3d_bytes) : `${f.avg_3d_count}×`}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div class="inset-box p-3 space-y-1">
+            <div class="text-badge text-secondary">
+              {lang === "en" ? "3-day daily avg" : "میانگین 3 روز اخیر"}
+            </div>
+            <div dir="ltr" class="font-semibold text-subhead text-accent tabular-nums text-start">
+              {f.avg_3d_bytes > 0 ? fmtBytes(f.avg_3d_bytes) : "—"}
+            </div>
+            <div class="text-badge text-secondary tabular-nums">
+              {f.avg_3d_count} {lang === "en" ? "downloads/day" : "دانلود در روز"}
+            </div>
+          </div>
+          <div class="inset-box p-3 space-y-1">
+            <div class="text-badge text-secondary">
+              {lang === "en" ? "Today quota left" : "سهمیه باقی‌مانده امروز"}
+            </div>
+            <div class="font-semibold text-subhead text-status-success tabular-nums">
+              {f.remaining_today === null
+                ? (lang === "en" ? "Unlimited" : "نامحدود")
+                : `${f.remaining_today} ${lang === "en" ? "DL" : "دانلود"}`}
+            </div>
+            <div class="text-badge text-secondary tabular-nums">
+              {lang === "en"
+                ? `Used today: ${f.used_today}`
+                : `مصرف امروز: ${f.used_today}${f.daily_quota > 0 ? ` از ${f.daily_quota}` : ""}`}
+            </div>
+          </div>
+        </div>
+
+        <div class="inset-box p-3 space-y-1">
+          <div class="flex items-center gap-1.5 text-meta font-bold text-accent">
+            <Award size={12} />
+            <span>{lang === "en" ? "Personalized Insight" : "پیشنهاد متناسب با مصرف شما"}</span>
+          </div>
+          <p class="field-hint leading-relaxed">
+            {f.daily_quota === 0
+              ? (lang === "en"
+                ? `You're on an unlimited plan (${me?.entitlements.plan_name || "VIP"}) averaging ${f.avg_3d_count} downloads/day.`
+                : `پلن فعال شما (${me?.entitlements.plan_name || "نامحدود"}) بدون محدودیت روزانه است؛ میانگین 3 روز اخیر شما ${f.avg_3d_count} دانلود در روز بوده است.`)
+              : f.avg_3d_count > f.daily_quota
+                ? (lang === "en"
+                  ? `Your recent avg (${f.avg_3d_count}/day) exceeds your daily limit (${f.daily_quota}). Upgrading or adding a quota pack saves time.`
+                  : `میانگین مصرف اخیر شما (${f.avg_3d_count} دانلود/روز) بالاتر از سقف فعلی (${f.daily_quota}) است؛ ارتقای پلن یا بسته اضافه برایتان به‌صرفه‌تر است.`)
+                : (lang === "en"
+                  ? `Your usage (${f.avg_3d_count}/day) fits comfortably inside your ${f.daily_quota}/day quota.`
+                  : `بر اساس میانگین ${f.avg_3d_count} دانلود در روز، سقف فعلی (${f.daily_quota} دانلود) کاملاً متناسب با مصرف شماست.`)}
+          </p>
+        </div>
+      </div>
+
+      {/* Top Users Leaderboard (Remna Hub Images 1 & 4 style) */}
+      <div class="glass-card rounded-card p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <IosTile color="amber" icon={Trophy} size={14} />
+            <span class="font-semibold text-body truncate">
+              {lang === "en" ? "Top Consumers" : "برترین مصرف‌کنندگان دوره"}
+            </span>
+          </div>
+          {activeLb.total_participants > 0 && (
+            <span dir="ltr" class="badge-muted badge-pill tabular-nums">
+              {activeLb.total_participants}
+            </span>
+          )}
+        </div>
+
+        <SegmentedBar
+          options={[
+            { id: "daily" as const, label: lang === "en" ? "Today" : "روزانه" },
+            { id: "yesterday" as const, label: lang === "en" ? "Night" : "شبانه" },
+            { id: "7d" as const, label: lang === "en" ? "7d" : "7 روز" },
+            { id: "30d" as const, label: lang === "en" ? "30d" : "30 روز" },
+            { id: "monthly" as const, label: lang === "en" ? "Month" : "ماهانه" },
+          ]}
+          value={leaderPeriod}
+          onChange={setLeaderPeriod}
+          columns={5}
+          compact
+        />
+
+        {activeLb.rank !== null && (
+          <div class="notice-success-box px-3 py-2.5 flex items-center gap-2 text-meta font-bold">
+            <Trophy size={14} class="text-status-warning shrink-0" />
+            <span class="leading-relaxed">
+              {lang === "en"
+                ? `You're ranked #${activeLb.rank} of ${activeLb.total_participants} with ${fmtBytes(activeLb.my_bytes)} (${activeLb.my_count} DL).`
+                : `تبریک! شما با مصرف ${fmtBytes(activeLb.my_bytes)} در رتبه ${activeLb.rank} از ${activeLb.total_participants} کاربر برتر قرار دارید.`}
+            </span>
+          </div>
+        )}
+
+        {activeLb.entries.length === 0 ? (
+          <div class="inset-box py-6 text-center text-body text-secondary">
+            {lang === "en" ? "No downloads recorded in this period." : "در این بازه هنوز دانلودی ثبت نشده است."}
+          </div>
+        ) : (
+          <div dir="ltr" class="pt-2 space-y-2">
+            <div class="flex items-end gap-1.5 h-32 px-1">
+              {activeLb.entries.slice(0, 14).map((entry, idx) => {
+                const rawVal = useLbBytes ? entry.bytes : entry.count;
+                const hPct = rawVal > 0 ? Math.max(16, Math.round((rawVal / maxLbBytes) * 100)) : 8;
+                const barColor = idx === 0
+                  ? "var(--status-warning)"
+                  : entry.is_me
+                    ? "var(--status-success)"
+                    : "var(--accent)";
+                return (
+                  <div key={`${entry.masked_name}-${idx}`} class="flex-1 min-w-0 flex flex-col items-center justify-end h-full gap-1">
+                    <div
+                      title={`${entry.masked_name} · ${useLbBytes ? fmtBytes(entry.bytes) : `${entry.count}×`}`}
+                      class="w-full max-w-4 rounded-full transition-[height,opacity]"
+                      style={{ height: `${hPct}%`, backgroundColor: barColor }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <div class="flex items-start gap-1.5 px-1">
+              {activeLb.entries.slice(0, 14).map((entry, idx) => (
+                <div
+                  key={`lbl-${idx}`}
+                  class={`flex-1 min-w-0 text-center text-badge font-bold truncate ${
+                    entry.is_me ? "text-status-success" : "text-secondary"
+                  }`}
+                >
+                  {entry.is_me ? (lang === "en" ? "You" : "شما") : entry.masked_name}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Peak Hours Smooth Area Chart + 4 Time-of-Day Quadrants (Remna Hub Image 2 style) */}
+      <div class="glass-card rounded-card p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <IosTile color="blue" icon={Zap} size={14} />
+            <span class="font-semibold text-body truncate">
+              {lang === "en" ? "Peak Activity Hours" : "منحنی ساعات اوج مصرف"}
+            </span>
+          </div>
+          <span
+            dir="ltr"
+            class={`px-2 py-0.5 rounded-full text-badge font-bold tabular-nums shrink-0 ${
+              activePeak.peak_label ? "badge-info" : "badge-muted"
+            }`}
+          >
+            {activePeak.peak_label
+              ? `Peak: ${activePeak.peak_label}`
+              : (lang === "en" ? "No data" : "بدون داده")}
+          </span>
+        </div>
+
+        <SegmentedBar
+          options={[
+            { id: "today" as const, label: lang === "en" ? "Today" : "امروز" },
+            { id: "yesterday" as const, label: lang === "en" ? "Yesterday" : "دیروز" },
+            { id: "combined" as const, label: lang === "en" ? "Both Days" : "دیروز تا امروز" },
+          ]}
+          value={peakRange}
+          onChange={setPeakRange}
+          columns={3}
+          compact
+        />
+
+        <PeakAreaChart bucket={activePeak} lang={lang} />
+
+        <div class="grid grid-cols-2 gap-2 pt-1">
+          {activeTod.map((item) => {
+            const meta = TOD_META[item.id];
+            const TodIcon = meta.icon;
+            return (
+              <div key={item.id} class="inset-box p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="flex items-center gap-1.5 text-meta font-bold min-w-0">
+                    <IosTile color={meta.color} icon={TodIcon} size={12} compact />
+                    <span class="truncate">{lang === "en" ? meta.labelEn : meta.labelFa}</span>
+                  </span>
+                  <span dir="ltr" class="text-meta font-semibold text-accent tabular-nums">
+                    {item.pct}%
+                  </span>
+                </div>
+                <div dir="ltr" class="flex items-center justify-between text-meta tabular-nums">
+                  <span class="text-secondary">({meta.range})</span>
+                  <span class="font-semibold text-primary">
+                    {item.bytes > 0 ? fmtBytes(item.bytes) : `${item.count}×`}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

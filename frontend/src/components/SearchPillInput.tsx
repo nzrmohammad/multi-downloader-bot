@@ -1,0 +1,53 @@
+import { Search, X } from "lucide-preact";
+
+interface Props {
+  value: string;
+  onInput: (value: string) => void;
+  placeholder: string;
+  count?: number;
+  countLabel?: string;
+  autoFocus?: boolean;
+  surface?: "glass" | "inset";
+  clearAriaLabel?: string;
+}
+
+export function SearchPillInput({
+  value,
+  onInput,
+  placeholder,
+  count,
+  countLabel,
+  autoFocus = false,
+  surface = "inset",
+  clearAriaLabel = "Clear",
+}: Props) {
+  const wrapCls = surface === "glass" ? "glass-card rounded-control px-3 py-1.5" : "input-shell px-3 py-1.5";
+  return (
+    <div class={`flex items-center gap-2 ${wrapCls}`}>
+      <Search size={14} class="text-secondary shrink-0" />
+      <input
+        type="search"
+        autoFocus={autoFocus}
+        value={value}
+        onInput={(e) => onInput((e.target as HTMLInputElement).value)}
+        placeholder={placeholder}
+        class="w-full bg-transparent text-body py-1 focus:outline-none"
+      />
+      {(countLabel || typeof count === "number") && (
+        <span class="shrink-0 badge-muted badge-pill tabular-nums">
+          {countLabel ?? count}
+        </span>
+      )}
+      {value && (
+        <button
+          type="button"
+          onClick={() => onInput("")}
+          aria-label={clearAriaLabel}
+          class="btn-icon-xs badge-muted"
+        >
+          <X size={12} />
+        </button>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,208 @@
+import { useEffect, useState } from "preact/hooks";
+import { Award, Cake, Check, Crown, Download, Flame, HardDrive, Users, X, Zap } from "lucide-preact";
+import { useModalLifecycle } from "../hooks/useModalLifecycle";
+import { loyaltyRingClass } from "./BadgeCard";
+import { CopyButton } from "./CopyButton";
+import { IosTile, type IosTileColor } from "./IosTile";
+import { ModalPortal } from "./ModalPortal";
+import { api } from "../lib/api";
+import { daysSinceIso, fmtBytes } from "../lib/format";
+import { createT, type Lang } from "../lib/i18n";
+import { hapticImpact } from "../lib/telegram";
+import type { MePayload, UserReportPayload } from "../types";
+
+interface Props {
+  open: boolean;
+  me: MePayload;
+  lang: Lang;
+  photoUrl: string | null;
+  onClose: () => void;
+}
+
+export function ProfileAvatarModal({ open, me, lang, photoUrl, onClose }: Props) {
+  const t = createT(lang);
+  const displayName = me.user.full_name || me.user.username || `ID ${me.user.telegram_id}`;
+  const ringCls = loyaltyRingClass(me.loyalty?.points || 0);
+  const [report, setReport] = useState<UserReportPayload | null>(null);
+
+  useModalLifecycle(open, onClose);
+
+  useEffect(() => {
+    if (!open) return;
+    api
+      .get<{ ok: boolean } & UserReportPayload>("/api/user/reports?days=365")
+      .then((res) => setReport(res))
+      .catch(() => {});
+  }, [open]);
+
+  if (!open) return null;
+
+  const memberDays = daysSinceIso(me.user.created_at) ?? 0;
+  const totalDownloads = report?.completed_downloads ?? null;
+  const totalBytes = report?.total_bytes ?? null;
+  const loyaltyLabel = me.loyalty ? (lang === "en" ? me.loyalty.label_en : me.loyalty.label_fa) : "—";
+  const invitedCount = me.referral?.invited_count ?? 0;
+
+  const passportStats: Array<{
+    color: IosTileColor;
+    icon: typeof Download;
+    label: string;
+    value: string | number;
+    valueClass?: string;
+    ltr?: boolean;
+  }> = [
+    {
+      color: "blue",
+      icon: Download,
+      label: lang === "fa" ? "دانلود موفق" : "Downloads",
+      value: totalDownloads !== null ? totalDownloads : "—",
+    },
+    {
+      color: "green",
+      icon: HardDrive,
+      label: lang === "fa" ? "ترافیک کل" : "Traffic",
+      value: totalBytes !== null ? fmtBytes(totalBytes) : "—",
+      valueClass: "text-status-success",
+      ltr: true,
+    },
+    {
+      color: "amber",
+      icon: Award,
+      label: loyaltyLabel,
+      value: me.loyalty?.points ?? 0,
+      valueClass: "text-status-warning",
+    },
+    {
+      color: "violet",
+      icon: Users,
+      label: lang === "fa" ? "دعوت‌ها" : "Invites",
+      value: invitedCount,
+    },
+  ];
+
+  const modal = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      class="fixed inset-0 z-modal-top avatar-lightbox-backdrop flex items-center justify-center p-4 overflow-y-auto mp-backdrop-in"
+      onClick={onClose}
+    >
+      <div
+        class="avatar-card-sheen avatar-lightbox-card relative w-full max-w-96 max-h-[90dvh] overflow-y-auto rounded-3xl p-5 text-center space-y-3.5 select-text my-auto mp-sheet-in"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            hapticImpact("light");
+            onClose();
+          }}
+          aria-label="Close"
+          class="absolute top-3.5 end-3.5 btn-icon badge-muted z-10"
+        >
+          <X size={16} />
+        </button>
+
+        {/* Ambient Lightbox Aura & Orbital Ring */}
+        <div class="relative mx-auto w-40 h-40 flex items-center justify-center avatar-lightbox-float">
+          <div class="avatar-lightbox-halo" />
+          <div class="avatar-orbit-ring" />
+          <div class={`avatar-lightbox-ring relative w-36 h-36 rounded-full p-1 shadow-2xl ${ringCls}`}>
+            <div class="w-full h-full rounded-full overflow-hidden bg-surface flex items-center justify-center">
+              {photoUrl ? (
+                <img src={photoUrl} alt={displayName} class="w-full h-full object-cover" />
+              ) : (
+                <div class="w-full h-full bg-accent-soft flex items-center justify-center text-4xl font-bold text-accent">
+                  {displayName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+            </div>
+            {me.user.phone_verified && (
+              <span class="avatar-check-pulse absolute bottom-1.5 end-1.5 btn-icon-sm bg-status-success text-on-accent border-2 border-surface  shadow-lg">
+                <Check size={14} strokeWidth={2} />
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Identity */}
+        <div class="space-y-1">
+          <div dir="ltr" class="font-bold text-heading flex items-center justify-center gap-1.5 flex-wrap">
+            <span>{displayName}</span>
+            {me.user.username && (
+              <>
+                <span class="text-secondary">-</span>
+                <span class="text-subhead font-bold text-accent">@{me.user.username}</span>
+              </>
+            )}
+          </div>
+          <CopyButton
+            value={String(me.user.telegram_id)}
+            dir="ltr"
+            label={`ID #${me.user.telegram_id}`}
+            iconSize={12}
+            ariaLabel={`Copy ID ${me.user.telegram_id}`}
+            class="inline-flex items-center gap-1.5 text-meta font-mono text-secondary hover:text-accent transition"
+          />
+        </div>
+
+        {/* Single-row Status Chips (Plan + Birthday + Streak) */}
+        <div class="flex flex-wrap items-center justify-center gap-1.5 text-meta font-bold">
+          <span class="px-2.5 py-1 rounded-full badge-accent inline-flex items-center gap-1 whitespace-nowrap">
+            {me.entitlements.is_paid ? <Crown size={12} /> : <Zap size={12} />}
+            <span>{me.entitlements.plan_name}</span>
+          </span>
+          {me.birthday?.birth_date && (
+            <span class="px-2.5 py-1 rounded-full badge-ig inline-flex items-center gap-1 whitespace-nowrap tabular-nums">
+              <Cake size={12} />
+              <span>{me.birthday.is_today ? t("bday_today_badge") : `${me.birthday.birth_date}`}</span>
+            </span>
+          )}
+          {me.streak && me.streak.days > 0 && (
+            <span class="px-2.5 py-1 rounded-full badge-success inline-flex items-center gap-1 tabular-nums whitespace-nowrap">
+              <Flame size={12} />
+              <span>
+                {me.streak.days} {lang === "fa" ? "روز زنجیره" : "d streak"}
+              </span>
+            </span>
+          )}
+        </div>
+
+        {/* Companion Passport Card (کارنامه همراهی با ما) */}
+        <div class="inset-box p-3 space-y-2.5 text-start">
+          <div class="flex items-center justify-between gap-2 pb-2 border-b border-subtle">
+            <span class="inline-flex items-center gap-1.5 text-body font-bold text-primary">
+              <Award size={14} class="text-accent" />
+              <span>{lang === "fa" ? "کارنامه همراهی با ما" : "Companion Record"}</span>
+            </span>
+            <span class="badge-info badge-pill-md tabular-nums">
+              {memberDays} {lang === "fa" ? "روز همراهی" : "days"}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            {passportStats.map((stat) => (
+              <div
+                key={stat.label}
+                class="glass-card rounded-control px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center"
+              >
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <IosTile color={stat.color} icon={stat.icon} size={12} compact />
+                  <span class="text-meta font-bold text-secondary truncate">{stat.label}</span>
+                </div>
+                <span
+                  dir={stat.ltr ? "ltr" : undefined}
+                  class={`font-semibold text-subhead tabular-nums ${stat.valueClass || ""}`}
+                >
+                  {stat.value}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return <ModalPortal>{modal}</ModalPortal>;
+}

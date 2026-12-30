@@ -1,0 +1,1123 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { ProgressBar } from "../ProgressBar";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Award,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Crown,
+  ExternalLink,
+  Flame,
+  Gift,
+  Globe,
+  Mail,
+  Phone,
+  QrCode,
+  Share2,
+  Trophy,
+  Tv,
+  User,
+  Users,
+  X,
+  Zap,
+} from "lucide-preact";
+import { AccordionGroup } from "../AccordionGroup";
+import { BadgeCard } from "../BadgeCard";
+import { CopyButton } from "../CopyButton";
+import { IosTile } from "../IosTile";
+import { PickerField } from "../PickerField";
+import { SheetModal } from "../SheetModal";
+import { api } from "../../lib/api";
+import { copyWithToast } from "../../lib/clipboard";
+import { daysSinceIso, fmtJalaliShortDate, fmtToman } from "../../lib/format";
+import { createT, type Lang } from "../../lib/i18n";
+import { hapticImpact, hapticNotify, openTelegramUrl, openVerifyPhoneInBot } from "../../lib/telegram";
+import type { MePayload, ReferralLeaderboardItem, ReferralSummary, UserReportPayload } from "../../types";
+import { InfoValueRow, IosToggleRow } from "./SettingControls";
+import { BirthdayCountdownModal, MembershipJourneyModal } from "./AccountMilestoneModals";
+
+interface Props {
+  me: MePayload;
+  lang: Lang;
+  openGroup: string;
+  onToggleGroup: (id: string) => void;
+  userReport: UserReportPayload | null;
+  referral: ReferralSummary | null;
+  leaderboard: ReferralLeaderboardItem[];
+  onReloadMe: () => void;
+  onOpenShop?: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function AccountSection({
+  me,
+  lang,
+  openGroup,
+  onToggleGroup,
+  userReport,
+  referral,
+  leaderboard,
+  onReloadMe,
+  onOpenShop: _onOpenShop,
+  onNotify,
+}: Props) {
+  const t = createT(lang);
+  const [guidesOpen, setGuidesOpen] = useState(false);
+  const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false);
+  const [journeyOpen, setJourneyOpen] = useState(false);
+  const [bdayModalOpen, setBdayModalOpen] = useState(false);
+  const [proxiesOpen, setProxiesOpen] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+
+  const activeTutorials = (me.visual_tutorials || []).filter((tItem) => tItem.active);
+  const activeProxies = (me.telegram_proxies || []).filter((px) => px.active);
+  const [qrUrl, setQrUrl] = useState("");
+  const [qrFailed, setQrFailed] = useState(false);
+  const [emailInput, setEmailInput] = useState(me.user.email || "");
+  const [editingEmail, setEditingEmail] = useState(false);
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [bdayInput, setBdayInput] = useState("");
+  const [editingBday, setEditingBday] = useState(false);
+  const [savingBday, setSavingBday] = useState(false);
+  const earnedBadgesCount = userReport ? userReport.badges.filter((b) => b.earned).length : 0;
+
+  useEffect(() => {
+    setEmailInput(me.user.email || "");
+  }, [me.user.email]);
+
+  async function saveEmail() {
+    setSavingEmail(true);
+    try {
+      await api.post("/api/user/settings", { email: emailInput.trim() });
+      hapticNotify("success");
+      setEditingEmail(false);
+      onNotify(t("setting_email_saved"));
+      onReloadMe();
+    } catch (err) {
+      hapticNotify("error");
+      onNotify((err as Error).message, true);
+    } finally {
+      setSavingEmail(false);
+    }
+  }
+  async function saveBirthday() {
+    if (!bdayInput.trim()) return;
+    setSavingBday(true);
+    try {
+      const res = await api.post<{ message: string }>("/api/user/birthday", { birth_date: bdayInput.trim() });
+      setBdayInput("");
+      setEditingBday(false);
+      hapticNotify("success");
+      onNotify(res.message);
+      onReloadMe();
+    } catch (err) {
+      hapticNotify("error");
+      onNotify((err as Error).message, true);
+    } finally {
+      setSavingBday(false);
+    }
+  }
+
+  const totalBadgesCount = userReport ? userReport.badges.length : 6;
+  const bday = me.birthday;
+
+  useEffect(() => {
+    if (!showQr) {
+      setQrUrl("");
+      setQrFailed(false);
+      return;
+    }
+    let objUrl = "";
+    let cancelled = false;
+    setQrFailed(false);
+    api
+      .downloadBlob("/api/user/referral/qr")
+      .then((blob) => {
+        if (cancelled) return;
+        objUrl = URL.createObjectURL(blob);
+        setQrUrl(objUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setQrFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [showQr]);
+
+  async function copyText(val: string, toastMsg?: string) {
+    await copyWithToast(
+      val,
+      onNotify,
+      toastMsg || t("copied_toast"),
+      lang === "en" ? "Clipboard access blocked." : "دسترسی به کلیپ‌بورد مسدود است.",
+    );
+  }
+
+  function shareReferralLink() {
+    const botSlug = (me.bot_username || "").replace(/^@/, "");
+    const fallbackLink = botSlug ? `https://t.me/${botSlug}?start=${me.user.telegram_id}` : "";
+    const link = referral?.invite_link || fallbackLink;
+    if (!link) return;
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(t("referral_share_text"))}`;
+    openTelegramUrl(shareUrl);
+  }
+
+  const loyaltyPts = me.loyalty?.points ?? 0;
+  const rawNextTierPts = me.loyalty?.next_target_points;
+  const maxTierReached = rawNextTierPts === null || rawNextTierPts === undefined;
+  const nextTierPts = rawNextTierPts || Math.max(100, loyaltyPts);
+  const loyaltyPct = maxTierReached ? 100 : Math.min(100, Math.round((loyaltyPts / nextTierPts) * 100));
+
+  return (
+    <div class="space-y-2.5">
+      {/* 1. Badges & Achievements */}
+      <AccordionGroup
+        title={t("account_badges_title")}
+        badge={`${earnedBadgesCount} / ${totalBadgesCount}`}
+        color="amber"
+        icon={Award}
+        open={openGroup === "badges"}
+        onToggle={() => onToggleGroup("badges")}
+      >
+        {userReport ? (
+          <div class="grid grid-cols-2 gap-1.5">
+            {userReport.badges.map((b) => (
+              <BadgeCard key={b.id} badge={b} lang={lang} />
+            ))}
+          </div>
+        ) : (
+          <div class="h-16 rounded-card anim-shimmer" />
+        )}
+      </AccordionGroup>
+
+      {/* 2. Account Details (Remna Hub structured list) */}
+      <AccordionGroup
+        title={t("account_identity_title")}
+        subtitle={t("account_identity_sub")}
+        color="blue"
+        icon={User}
+        open={openGroup === "identity"}
+        onToggle={() => onToggleGroup("identity")}
+      >
+        <div class="divide-y divide-subtle">
+          <InfoValueRow
+            label={t("setting_telegram_id")}
+            value={String(me.user.telegram_id)}
+            icon={User}
+            color="blue"
+            onCopy={() => copyText(String(me.user.telegram_id))}
+          />
+          <InfoValueRow
+            label={t("setting_ref_code")}
+            value={String(me.user.telegram_id)}
+            icon={Users}
+            color="blue"
+            accentValue
+            onCopy={() => copyText(String(me.user.telegram_id))}
+          />
+          <div>
+            <InfoValueRow
+              label={t("setting_phone")}
+              value={me.user.phone_number || t("email_not_set")}
+              mutedValue={!me.user.phone_number}
+              icon={Phone}
+              color="cyan"
+              verified={me.user.phone_verified}
+            />
+            {!me.user.phone_verified && (
+              <div class="px-3.5 pb-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticImpact("light");
+                    openVerifyPhoneInBot(me.bot_username);
+                  }}
+                  class="btn-teal-action btn-sm btn-pill w-full inline-flex items-center justify-center gap-1.5"
+                >
+                  <Phone size={12} />
+                  <span>{lang === "en" ? "Share & verify phone in bot" : "اشتراک‌گذاری و ثبت شماره در ربات"}</span>
+                </button>
+              </div>
+            )}
+          </div>
+          <div>
+            <InfoValueRow
+              label={t("setting_email")}
+              value={me.user.email || t("email_not_set")}
+              mutedValue={!me.user.email}
+              ltr={Boolean(me.user.email)}
+              icon={Mail}
+              color="blue"
+              onEdit={() => setEditingEmail((prev) => !prev)}
+            />
+            {editingEmail && (
+              <form
+                class="px-3.5 pb-3 pt-1 space-y-1.5 anim-pop"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!savingEmail) saveEmail();
+                }}
+              >
+                <div class="flex items-center gap-2">
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={emailInput}
+                    onInput={(e) => setEmailInput((e.target as HTMLInputElement).value)}
+                    placeholder={t("setting_email_ph")}
+                    class="input-base flex-1 py-1.5 px-3 text-left text-body"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingEmail}
+                    class="btn-teal-action btn-sm btn-pill shrink-0"
+                  >
+                    {t("save_btn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailInput(me.user.email || "");
+                      setEditingEmail(false);
+                    }}
+                    aria-label="Cancel"
+                    class="btn-icon-sm badge-muted"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <p class="field-hint">{t("setting_email_hint")}</p>
+              </form>
+            )}
+          </div>
+
+          {me.user.created_at && (
+            <InfoValueRow
+              label={t("setting_joined_at")}
+              value={fmtJalaliShortDate(me.user.created_at, lang)}
+              icon={Clock}
+              color="indigo"
+              badge={(() => {
+                const days = daysSinceIso(me.user.created_at);
+                if (days === null) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticImpact("light");
+                      setJourneyOpen(true);
+                    }}
+                    dir={lang === "fa" ? "rtl" : "ltr"}
+                    class="badge-muted badge-pill-md tabular-nums transition active:scale-95"
+                  >
+                    <Clock size={12} class="text-secondary shrink-0" />
+                    <span>{t("days_badge", { days })}</span>
+                  </button>
+                );
+              })()}
+            />
+          )}
+
+          {/* Jalali Birthday row + collapsible one-time input */}
+          <div>
+            <InfoValueRow
+              label={t("bday_label")}
+              value={bday?.birth_date || t("bday_not_set")}
+              mutedValue={!bday?.birth_date}
+              ltr={Boolean(bday?.birth_date)}
+              icon={Gift}
+              color="pink"
+              badge={
+                bday?.birth_date ? (
+                  bday.is_today ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hapticImpact("light");
+                        setBdayModalOpen(true);
+                      }}
+                      dir="auto"
+                      class="badge-ig badge-pill-md transition active:scale-95"
+                    >
+                      {t("bday_today_badge")}
+                    </button>
+                  ) : bday.days_until !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hapticImpact("light");
+                        setBdayModalOpen(true);
+                      }}
+                      dir={lang === "fa" ? "rtl" : "ltr"}
+                      class="badge-muted badge-pill-md tabular-nums transition active:scale-95"
+                    >
+                      <Clock size={12} class="text-secondary shrink-0" />
+                      <span>{t("days_badge", { days: bday.days_until })}</span>
+                    </button>
+                  ) : null
+                ) : undefined
+              }
+              onEdit={!bday?.birth_date ? () => setEditingBday((prev) => !prev) : undefined}
+            />
+            {!bday?.birth_date && editingBday && (
+              <form
+                class="px-3.5 pb-3 pt-1 space-y-1.5 anim-pop"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!savingBday) saveBirthday();
+                }}
+              >
+                <div class="flex items-center gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={bdayInput}
+                    onInput={(e) => setBdayInput((e.target as HTMLInputElement).value)}
+                    placeholder={t("bday_ph")}
+                    class="input-base flex-1 py-1.5 px-3 text-left text-body font-mono"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingBday || !bdayInput.trim()}
+                    class="btn-teal-action btn-sm btn-pill shrink-0"
+                  >
+                    {t("save_btn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBdayInput("");
+                      setEditingBday(false);
+                    }}
+                    aria-label="Cancel"
+                    class="btn-icon-sm badge-muted"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <p class="field-hint leading-relaxed">{t("bday_save_hint")}</p>
+              </form>
+            )}
+          </div>
+
+          <InfoValueRow
+            label={t("setting_service_status")}
+            value={me.entitlements.plan_name}
+            icon={Zap}
+            color="green"
+            ltr={false}
+            verified={Boolean(me.entitlements.is_paid)}
+          />
+          {me.streak && (
+            <InfoValueRow
+              label={t("setting_streak_days")}
+              value={`${me.streak.days} ${lang ==="fa"?"روز":"days"}`}
+              icon={Flame}
+              color="amber"
+              ltr={false}
+            />
+          )}
+        </div>
+
+        {me.streak?.latest_coupon && (
+          <div class="pt-1">
+            <div class="flex items-center justify-between text-body px-1">
+              <span class="text-secondary">{t("streak_coupon_label")}</span>
+              <button
+                type="button"
+                onClick={() => copyText(me.streak!.latest_coupon!)}
+                class="font-bold text-status-success flex items-center gap-1"
+              >
+                <code>{me.streak.latest_coupon}</code>
+                <Copy size={12} />
+              </button>
+            </div>
+          </div>
+        )}
+      </AccordionGroup>
+
+      {/* 3. Loyalty Tier Club (Screenshot 10 progress card) */}
+      {me.loyalty && (
+        <AccordionGroup
+          title={`${t("loyalty_title")} ${lang === "en" ? me.loyalty.label_en : me.loyalty.label_fa}`}
+          subtitle={t("account_loyalty_sub")}
+          badge={
+            me.loyalty.discount_percent > 0
+              ? t("loyalty_discount", { pct: me.loyalty.discount_percent })
+              : t("account_no_discount")
+          }
+          badgeTone={me.loyalty.discount_percent > 0 ? "success" : "muted"}
+          color="amber"
+          icon={Trophy}
+          open={openGroup === "loyalty"}
+          onToggle={() => onToggleGroup("loyalty")}
+        >
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-meta font-bold">
+              <span class="text-secondary">{t("account_loyalty_sub")}</span>
+              <span>{loyaltyPct}%</span>
+            </div>
+            <ProgressBar value={loyaltyPct} size="md" tone="accent-solid" />
+            <div class="flex items-center justify-between field-hint">
+              <span>{t("loyalty_points", { pts: me.loyalty.points })}</span>
+              <span>
+                {maxTierReached
+                  ? lang === "fa"
+                    ?"بالاترین سطح وفاداری"
+                    :"Max tier unlocked"
+                  : lang === "fa"
+                    ? `هدف بعدی: ${nextTierPts} امتیاز`
+                    : `Next tier: ${nextTierPts} pts`}
+              </span>
+            </div>
+            <div class="inset-box px-3 py-2.5 flex items-center gap-2 field-hint">
+              <CheckCircle2 size={14} class="text-status-warning shrink-0" />
+              <span>
+                {lang === "fa"
+                  ? "با تمدید اشتراک و فعالیت روزانه، امتیاز و درصد تخفیف وفاداری شما افزایش می‌یابد."
+                  : "Renew plans & maintain daily streaks to unlock higher loyalty renewal discounts."}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                hapticImpact("light");
+                setLoyaltyModalOpen(true);
+              }}
+              class="w-full inset-box px-3 py-2.5 flex items-center justify-between gap-2 text-body font-semibold text-primary transition-colors active:opacity-80"
+            >
+              <span class="inline-flex items-center gap-2 min-w-0">
+                <Crown size={16} class="text-status-warning shrink-0" />
+                <span class="truncate">
+                  {lang === "fa"
+                    ? "مشاهده سطوح 7گانه و جزئیات تخفیف"
+                    : "View 7 loyalty tiers and discounts"}
+                </span>
+              </span>
+              {lang === "fa" ? (
+                <ArrowLeft size={16} class="text-secondary shrink-0" />
+              ) : (
+                <ArrowRight size={16} class="text-secondary shrink-0" />
+              )}
+            </button>
+          </div>
+
+          <SheetModal
+            open={loyaltyModalOpen}
+            onClose={() => setLoyaltyModalOpen(false)}
+            title={lang === "fa" ? "باشگاه مشتریان و سطوح وفاداری" : "Loyalty club and tiers"}
+            subtitle={lang === "fa" ? "تخفیف‌ها و پاداش خریدهای شما" : "Discounts applied automatically at checkout"}
+            icon={Crown}
+            iconColor="amber"
+            size="md"
+          >
+            <div class="space-y-3 text-body">
+              <div class="inset-box p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-meta text-secondary">
+                    {lang === "fa" ? "سطح کاربری فعلی شما:" : "Current tier:"}
+                  </span>
+                  <span class="badge-warning badge-pill font-semibold inline-flex items-center gap-1">
+                    <Award size={12} />
+                    <span>{lang === "en" ? me.loyalty.label_en : me.loyalty.label_fa}</span>
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-meta">
+                  <span class="text-secondary">
+                    {lang === "fa" ? "مجموع خریدهای موفق:" : "Total spent:"}
+                  </span>
+                  <strong class="text-primary tabular-nums">
+                    {fmtToman(me.loyalty.spent_toman || 0, lang)} {t("toman")}
+                  </strong>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-meta">
+                  <span class="text-secondary">
+                    {lang === "fa" ? "امتیاز فعلی:" : "Current points:"}
+                  </span>
+                  <strong class="text-primary tabular-nums">
+                    {t("loyalty_points", { pts: me.loyalty.points })}
+                  </strong>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-meta">
+                  <span class="text-secondary">
+                    {lang === "fa" ? "میزان تخفیف شما:" : "Active discount:"}
+                  </span>
+                  <strong class={me.loyalty.discount_percent > 0 ? "text-status-success" : "text-primary"}>
+                    {me.loyalty.discount_percent > 0
+                      ? t("loyalty_discount", { pct: me.loyalty.discount_percent })
+                      : t("account_no_discount")}
+                  </strong>
+                </div>
+                {!maxTierReached && nextTierPts !== null && (
+                  <div class="pt-1.5 border-t border-subtle text-meta text-secondary leading-relaxed">
+                    {lang === "fa"
+                      ? `با ${Math.max(0, nextTierPts - me.loyalty.points)} امتیاز دیگر به سطح ${me.loyalty.next_tier_label_fa || "بعدی"} می‌رسید.`
+                      : `Earn ${Math.max(0, nextTierPts - me.loyalty.points)} more pts to reach ${me.loyalty.next_tier_label_en || "next tier"}.`}
+                  </div>
+                )}
+              </div>
+
+              <div class="space-y-1.5">
+                <div class="text-meta font-semibold text-secondary">
+                  {lang === "fa" ? "سطوح 7گانه باشگاه مشتریان:" : "All 7 loyalty tiers:"}
+                </div>
+                <div class="space-y-1.5">
+                  {(me.loyalty.tiers || []).map((tier, idx) => {
+                    const isCurrent = tier.id === me.loyalty!.tier;
+                    const tierColor =
+                      idx === 0
+                        ? "amber"
+                        : idx === 1
+                          ? "cyan"
+                          : idx === 2
+                            ? "amber"
+                            : idx === 3
+                              ? "blue"
+                              : idx === 4
+                                ? "pink"
+                                : idx === 5
+                                  ? "indigo"
+                                  : "violet";
+                    return (
+                      <div
+                        key={tier.id}
+                        class={`inset-box px-3 py-2.5 flex items-center justify-between gap-2 ${
+                          isCurrent ? "border-accent" : ""
+                        }`}
+                      >
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <IosTile color={tierColor} icon={Award} size={14} compact solid={isCurrent} />
+                          <div class="min-w-0">
+                            <div class="font-semibold text-body truncate">
+                              {lang === "en" ? tier.label_en : tier.label_fa}
+                            </div>
+                            <div class={`text-meta ${tier.discount_percent > 0 ? "text-status-success" : "text-secondary"}`}>
+                              {tier.discount_percent > 0
+                                ? lang === "fa"
+                                  ? `${tier.discount_percent}٪ تخفیف روی همه بسته‌ها`
+                                  : `${tier.discount_percent}% off all plans`
+                                : lang === "fa"
+                                  ? "سطح پیش‌فرض هنگام عضویت"
+                                  : "Default starter tier"}
+                            </div>
+                          </div>
+                        </div>
+                        <span class="text-meta text-secondary tabular-nums shrink-0">
+                          {tier.min_points === 0
+                            ? lang === "fa"
+                              ? "0 امتیاز"
+                              : "0 pts"
+                            : lang === "fa"
+                              ? `${tier.min_points} امتیاز`
+                              : `${tier.min_points} pts`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </SheetModal>
+        </AccordionGroup>
+      )}
+
+      {/* 4. Referral Hub (Screenshot 9: 3 KPIs, progress bar, URL + Promo Copy & Share) */}
+      {referral && referral.referral_enabled !== false && (
+        <AccordionGroup
+          title={t("referral_title")}
+          subtitle={t("referral_sub_clean", {
+            bonus: referral.bonus_downloads_per_invite,
+            pct: referral.commission_percent,
+          })}
+          color="cyan"
+          icon={Users}
+          open={openGroup === "referral"}
+          onToggle={() => onToggleGroup("referral")}
+        >
+          {/* 3 KPI Boxes */}
+          <div class="grid grid-cols-3 gap-2">
+            <div class="inset-box p-2.5 text-center">
+              <div class="field-hint">{t("referral_invited")}</div>
+              <div class="font-bold text-subhead mt-0.5 text-accent">{fmtToman(referral.invited_count, lang)}</div>
+            </div>
+            <div class="inset-box p-2.5 text-center">
+              <div class="field-hint">
+                {lang === "fa" ? "پاداش هر دعوت" : "Per Invite"}
+              </div>
+              <div class="font-bold text-subhead mt-0.5 text-status-success inline-flex items-center justify-center gap-1 tabular-nums">
+                <span dir="ltr">+{referral.bonus_downloads_per_invite}</span>
+                <span>{lang === "fa" ? "دانلود" : "DL"}</span>
+              </div>
+            </div>
+            <div class="inset-box p-2.5 text-center">
+              <div class="field-hint">{t("referral_earned")}</div>
+              <div class="font-bold text-body mt-1 text-status-warning">
+                {fmtToman(referral.commission_earned_toman, lang)} {t("toman_short")}
+              </div>
+            </div>
+          </div>
+
+          {/* Stepped Milestone Rewards (clean hairline rows) */}
+          {referral.milestones && referral.milestones.length > 0 && (
+            <div class="space-y-1">
+              <div class="flex items-center justify-between gap-2 pb-1">
+                <span class="text-meta font-semibold text-primary">{t("milestones_title")}</span>
+                <span class="badge-accent badge-pill tabular-nums">
+                  {referral.invited_count} {lang === "fa" ? "دعوت" : "invites"}
+                </span>
+              </div>
+              <div class="divide-y divide-subtle">
+                {referral.milestones.map((m, idx) => {
+                  const unlocked = m.reached || m.claimed;
+                  const tierNamesFa = ["سطح برنزی", "سطح نقره‌ای", "سطح طلایی", "سطح الماس"];
+                  const tierNamesEn = ["Bronze tier", "Silver tier", "Gold tier", "Diamond tier"];
+                  const tierLabel = lang === "fa" ? (tierNamesFa[idx] || `پله ${idx + 1}`) : (tierNamesEn[idx] || `Tier ${idx + 1}`);
+                  return (
+                    <div key={m.target} class="py-2 flex items-center justify-between gap-2 text-meta">
+                      <span class="inline-flex items-center gap-2 min-w-0">
+                        <Award
+                          size={14}
+                          class={unlocked ? "text-status-success shrink-0" : "text-status-warning shrink-0"}
+                        />
+                        <span class={`truncate ${unlocked ? "font-semibold text-status-success" : "font-semibold text-primary"}`}>
+                          {tierLabel}
+                        </span>
+                      </span>
+                      <span class="inline-flex items-center gap-1.5 tabular-nums shrink-0 text-secondary">
+                        <span>{m.target} {lang === "fa" ? "دعوت" : "inv"}</span>
+                        <span>{lang === "fa" ? "←" : "→"}</span>
+                        <bdi dir="ltr" class={`font-semibold ${unlocked ? "text-status-success" : "text-primary"}`}>
+                          +{m.bonus_downloads} {lang === "fa" ? "دانلود" : "DL"}
+                        </bdi>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Copyable Referral URL (URL left-to-right, QR + Copy icons on right) */}
+          <div dir="ltr" class="inset-box px-3 py-2 flex items-center justify-between gap-2">
+            <code dir="ltr" class="text-meta truncate text-secondary text-left flex-1 min-w-0">
+              {referral.invite_link}
+            </code>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                aria-label={t("ref_qr_show")}
+                onClick={() => {
+                  hapticImpact("light");
+                  setShowQr(true);
+                }}
+                class="p-1.5 rounded-control inset-box text-accent transition active:scale-90"
+              >
+                <QrCode size={14} />
+              </button>
+              <button
+                type="button"
+                aria-label={t("referral_copy")}
+                onClick={() => copyText(referral.invite_link, t("referral_copied"))}
+                class="p-1.5 rounded-lg badge-accent transition active:scale-90"
+              >
+                <Copy size={14} />
+              </button>
+            </div>
+          </div>
+
+          <SheetModal
+            open={showQr}
+            onClose={() => setShowQr(false)}
+            title={t("ref_qr_show")}
+            subtitle={t("referral_title")}
+            icon={QrCode}
+            iconColor="cyan"
+            size="sm"
+          >
+            <div class="inset-box p-4 flex justify-center">
+              {qrUrl ? (
+                <img src={qrUrl} alt="Referral QR" loading="lazy" decoding="async" class="w-48 h-48 rounded-card bg-on-accent p-2 shadow-sm" />
+              ) : qrFailed ? (
+                <div class="w-48 h-48 rounded-card flex items-center justify-center text-body text-secondary">
+                  {lang === "en" ? "QR unavailable" : "کد QR در دسترس نیست"}
+                </div>
+              ) : (
+                <div class="w-48 h-48 rounded-card anim-shimmer" />
+              )}
+            </div>
+            <div dir="ltr" class="inset-box px-3 py-2 flex items-center justify-between gap-2">
+              <code dir="ltr" class="text-meta truncate text-secondary text-left flex-1 min-w-0">
+                {referral.invite_link}
+              </code>
+              <button
+                type="button"
+                aria-label={t("referral_copy")}
+                onClick={() => copyText(referral.invite_link, t("referral_copied"))}
+                class="btn-icon-sm badge-accent"
+              >
+                <Copy size={14} />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={shareReferralLink}
+              class="btn-teal-action btn-md w-full btn-pill"
+            >
+              <Share2 size={14} />
+              <span>{t("referral_share")}</span>
+            </button>
+          </SheetModal>
+
+          {/* Note banner */}
+          <div class="notice-warning-box px-3 py-2 field-hint leading-relaxed">
+            {t("referral_important_note")}
+          </div>
+
+          {leaderboard.length > 0 && (
+            <div class="pt-1.5 border-t border-subtle space-y-1">
+              <div class="text-meta font-bold text-status-warning flex items-center gap-1">
+                <Trophy size={12} />
+                <span>{t("referral_leaderboard")}</span>
+              </div>
+              {leaderboard.slice(0, 3).map((item, idx) => (
+                <div key={item.telegram_id} class="flex items-center justify-between text-meta">
+                  <span class="truncate">#{idx + 1} {item.name}</span>
+                  <span class="badge-muted px-2 py-0.5 rounded-full font-bold">
+                    {t("referral_invites_count", { count: item.invited_count })}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Action Pair at bottom */}
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => copyText(`${t("referral_share_text")}\n${referral.invite_link}`, t("referral_copied"))}
+              class="btn-secondary btn-pill py-2.5 px-2 gap-1 text-meta whitespace-nowrap min-w-0"
+            >
+              <Copy size={12} class="shrink-0" />
+              <span class="truncate">{t("referral_ready_text")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={shareReferralLink}
+              class="btn-teal-action btn-pill py-2.5 px-2 gap-1 text-meta whitespace-nowrap min-w-0"
+            >
+              <Share2 size={12} class="shrink-0" />
+              <span class="truncate">{t("referral_share")}</span>
+            </button>
+          </div>
+        </AccordionGroup>
+      )}
+
+      {/* 5. Visual Tutorials & Tutorial Channel */}
+      {(activeTutorials.length > 0 || Boolean(me.tutorial_channel_url)) && (
+        <button
+          type="button"
+          onClick={() => {
+            hapticImpact("light");
+            setGuidesOpen(true);
+          }}
+          class="w-full glass-card rounded-card px-3.5 py-3 flex items-center justify-between gap-2.5 text-start transition active:scale-95"
+        >
+          <div class="flex items-center gap-3 min-w-0">
+            <IosTile color="blue" icon={BookOpen} size={16} />
+            <div class="min-w-0">
+              <div class="font-bold text-subhead leading-snug truncate">
+                {lang === "en" ? "Guides & Visual Tutorials" : "آموزش استفاده و راهنمای تصویری"}
+              </div>
+              <div class="text-meta font-normal text-secondary mt-0.5 truncate">
+                {activeTutorials.length > 0
+                  ? lang === "en"
+                    ? `${activeTutorials.length} step-by-step guides`
+                    : `${activeTutorials.length} آموزش گام‌به‌گام دانلود`
+                  : lang === "en"
+                    ? "Open official tutorials channel"
+                    : "مشاهده کانال رسمی آموزش و ترفندها"}
+              </div>
+            </div>
+          </div>
+          <span class="badge-accent badge-pill-md shrink-0 whitespace-nowrap">
+            {activeTutorials.length > 0
+              ? lang === "en"
+                ? `${activeTutorials.length} guides`
+                : `${activeTutorials.length} راهنما`
+              : lang === "en"
+                ? "Channel"
+                : "کانال"}
+          </span>
+        </button>
+      )}
+
+      {/* 7. Smart Account Preferences: Auto-Renew & Quiet Hours */}
+      <AccordionGroup
+        title={lang === "en" ? "Smart Account Preferences" : "تنظیمات هوشمند حساب"}
+        subtitle={lang === "en" ? "Auto-renew & quiet hours" : "تمدید خودکار و ساعت سکوت اعلان‌ها"}
+        color="green"
+        icon={Zap}
+        open={openGroup === "preferences"}
+        onToggle={() => onToggleGroup("preferences")}
+      >
+        <div class="divide-y divide-subtle">
+          <IosToggleRow
+            flat
+            title={lang === "en" ? "Wallet Auto-Renew" : "تمدید خودکار از کیف پول"}
+            subtitle={
+              lang === "en"
+                ? "Auto-renew active plan 24h before expiry if balance allows"
+                : "تمدید خودکار اشتراک 24 ساعت قبل از انقضا در صورت کافی بودن موجودی"
+            }
+            checked={Boolean(me.user.presets?.auto_renew_wallet)}
+            onToggle={async () => {
+              const nextVal = !me.user.presets?.auto_renew_wallet;
+              try {
+                await api.post("/api/user/settings", { presets: { auto_renew_wallet: nextVal } });
+                hapticNotify("success");
+                onReloadMe();
+              } catch (err) {
+                hapticNotify("error");
+                onNotify((err as Error).message, true);
+              }
+            }}
+            icon={Zap}
+            color="green"
+          />
+          <div>
+            <IosToggleRow
+              flat
+              title={lang === "en" ? "Quiet Hours" : "ساعت سکوت اعلان‌ها"}
+              subtitle={
+                me.user.presets?.quiet_hours?.enabled
+                  ? lang === "en"
+                    ? `Muted ${me.user.presets.quiet_hours.start_hour}:00–${me.user.presets.quiet_hours.end_hour}:00`
+                    : `بی‌صدا از ${me.user.presets.quiet_hours.start_hour}:00 تا ${me.user.presets.quiet_hours.end_hour}:00`
+                  : lang === "en"
+                    ? "Silence digest & bot alerts overnight"
+                    : "عدم ارسال خلاصه هفتگی و اعلان‌های غیراضطراری در شب"
+              }
+              checked={Boolean(me.user.presets?.quiet_hours?.enabled)}
+              onToggle={async () => {
+                const curr = me.user.presets?.quiet_hours || { enabled: false, start_hour: 0, end_hour: 8 };
+                try {
+                  await api.post("/api/user/settings", {
+                    presets: { quiet_hours: { ...curr, enabled: !curr.enabled } },
+                  });
+                  hapticNotify("success");
+                  onReloadMe();
+                } catch (err) {
+                  hapticNotify("error");
+                  onNotify((err as Error).message, true);
+                }
+              }}
+              icon={Clock}
+              color="indigo"
+            />
+            {me.user.presets?.quiet_hours?.enabled && (
+              <div dir="ltr" class="flex items-center justify-center gap-2 pb-2 pt-1 text-meta">
+                <PickerField
+                  compact
+                  ltr
+                  title={lang === "en" ? "Quiet hours start" : "ساعت شروع حالت سکوت"}
+                  icon={Clock}
+                  iconColor="indigo"
+                  value={String(me.user.presets.quiet_hours.start_hour)}
+                  onChange={async (val) => {
+                    const h = Number(val);
+                    const curr = me.user.presets?.quiet_hours || { enabled: true, start_hour: 0, end_hour: 8 };
+                    try {
+                      await api.post("/api/user/settings", {
+                        presets: { quiet_hours: { ...curr, start_hour: h } },
+                      });
+                      onReloadMe();
+                    } catch (err) {
+                      hapticNotify("error");
+                      onNotify((err as Error).message, true);
+                    }
+                  }}
+                  options={Array.from({ length: 24 }, (_, h) => ({
+                    value: String(h),
+                    label: `${String(h).padStart(2, "0")}:00`,
+                    ltr: true,
+                  }))}
+                  class="min-w-[88px]"
+                />
+                <span class="text-secondary">→</span>
+                <PickerField
+                  compact
+                  ltr
+                  title={lang === "en" ? "Quiet hours end" : "ساعت پایان حالت سکوت"}
+                  icon={Clock}
+                  iconColor="indigo"
+                  value={String(me.user.presets.quiet_hours.end_hour)}
+                  onChange={async (val) => {
+                    const h = Number(val);
+                    const curr = me.user.presets?.quiet_hours || { enabled: true, start_hour: 0, end_hour: 8 };
+                    try {
+                      await api.post("/api/user/settings", {
+                        presets: { quiet_hours: { ...curr, end_hour: h } },
+                      });
+                      onReloadMe();
+                    } catch (err) {
+                      hapticNotify("error");
+                      onNotify((err as Error).message, true);
+                    }
+                  }}
+                  options={Array.from({ length: 24 }, (_, h) => ({
+                    value: String(h),
+                    label: `${String(h).padStart(2, "0")}:00`,
+                    ltr: true,
+                  }))}
+                  class="min-w-[88px]"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </AccordionGroup>
+
+      {/* 8. Telegram MTProto Proxies */}
+      {activeProxies.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            hapticImpact("light");
+            setProxiesOpen(true);
+          }}
+          class="w-full glass-card rounded-card px-3.5 py-3 flex items-center justify-between gap-2.5 text-start transition active:scale-95"
+        >
+          <div class="flex items-center gap-3 min-w-0">
+            <IosTile color="violet" icon={Globe} size={16} />
+            <div class="min-w-0">
+              <div class="font-bold text-subhead leading-snug truncate">
+                {lang === "en" ? "Telegram MTProto Proxies" : "پروکسی‌های اختصاصی تلگرام"}
+              </div>
+              <div class="text-meta font-normal text-secondary mt-0.5 truncate">
+                {lang === "en" ? "Fast fallback connection during network issues" : "اتصال سریع و رایگان در صورت اختلال اینترنت"}
+              </div>
+            </div>
+          </div>
+          <span class="badge-success badge-pill-md shrink-0 whitespace-nowrap">
+            {activeProxies.length} {lang === "en" ? "servers" : "سرور"}
+          </span>
+        </button>
+      )}
+
+      <SheetModal
+        open={guidesOpen}
+        onClose={() => setGuidesOpen(false)}
+        title={lang === "en" ? "Step-by-step Guides" : "آموزش‌های گام‌به‌گام"}
+        icon={BookOpen}
+        iconColor="blue"
+      >
+        <div class="space-y-3 text-body">
+          {me.tutorial_channel_url && (
+            <button
+              type="button"
+              onClick={() => {
+                const raw = me.tutorial_channel_url || "";
+                const href = raw.startsWith("@")
+                  ? `https://t.me/${raw.slice(1)}`
+                  : raw.startsWith("http")
+                    ? raw
+                    : `https://t.me/${raw}`;
+                openTelegramUrl(href);
+              }}
+              class="btn-accent btn-md gap-2"
+            >
+              <Tv size={14} />
+              <span>{lang === "en" ? "Open Tutorials Channel" : "مشاهده کانال آموزش در تلگرام"}</span>
+              <ExternalLink size={14} />
+            </button>
+          )}
+          {activeTutorials.map((tut, idx) => (
+            <div key={tut.id} class="inset-box p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="font-bold text-body">
+                  {idx + 1}. {tut.title || (lang === "en" ? "Guide" : "راهنما")}
+                </div>
+                {tut.tag && <span class="badge-info badge-tag">{tut.tag}</span>}
+              </div>
+              {tut.image_url && (
+                <img
+                  src={tut.image_url}
+                  alt={tut.title}
+                  loading="lazy"
+                  decoding="async"
+                  class="w-full max-h-64 object-contain rounded-card bg-surface"
+                />
+              )}
+              {tut.description && (
+                <p class="field-hint leading-relaxed whitespace-pre-line">
+                  {tut.description}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      </SheetModal>
+
+      <SheetModal
+        open={proxiesOpen}
+        onClose={() => setProxiesOpen(false)}
+        title={lang === "en" ? "Telegram Proxies" : "پروکسی‌های تلگرام"}
+        icon={Globe}
+        iconColor="violet"
+      >
+        <div class="space-y-2.5 text-body">
+          {activeProxies.map((px) => (
+            <div key={px.id} class="inset-box p-3 flex items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="font-bold text-body truncate">{px.title}</div>
+                <div class="text-badge font-mono text-secondary truncate mt-0.5" dir="ltr">
+                  {px.url}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <CopyButton
+                  value={px.url}
+                  iconSize={14}
+                  ariaLabel={t("copied_toast")}
+                  class="btn-icon badge-muted text-secondary hover:text-accent"
+                  onCopied={() => hapticNotify("success")}
+                />
+                <button
+                  type="button"
+                  onClick={() => openTelegramUrl(px.url)}
+                  class="btn-teal-action btn-sm btn-pill shrink-0"
+                >
+                  <span>{lang === "en" ? "Connect" : "اتصال"}</span>
+                  <ExternalLink size={12} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </SheetModal>
+
+      <MembershipJourneyModal
+        open={journeyOpen}
+        me={me}
+        lang={lang}
+        onClose={() => setJourneyOpen(false)}
+      />
+
+      {bday?.birth_date && (
+        <BirthdayCountdownModal
+          open={bdayModalOpen}
+          birthDate={bday.birth_date}
+          daysUntil={bday.days_until ?? 0}
+          lang={lang}
+          onClose={() => setBdayModalOpen(false)}
+        />
+      )}
+
+    </div>
+  );
+}

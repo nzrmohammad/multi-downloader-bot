@@ -1,0 +1,230 @@
+import { useMemo, useState } from "preact/hooks";
+import { StatusDot } from "../StatusDot";
+import { Check, ChevronLeft, Layers } from "lucide-preact";
+import { PLATFORM_CATALOG, type PlatformCategory, type PlatformMeta } from "../../lib/platforms";
+import { hapticImpact } from "../../lib/telegram";
+import { IosTile, type IosTileColor } from "../IosTile";
+import { SheetModal } from "../SheetModal";
+
+const CATEGORY_META: readonly {
+  id: PlatformCategory;
+  label: string;
+  color: IosTileColor;
+  dotVar: string;
+}[] = [
+  { id: "basic", label: "پایه و پرکاربرد", color: "blue", dotVar: "var(--tile-blue)" },
+  { id: "social", label: "شبکه‌های اجتماعی", color: "cyan", dotVar: "var(--tile-cyan)" },
+  { id: "audio", label: "موزیک و صدا", color: "violet", dotVar: "var(--tile-violet)" },
+  { id: "special", label: "ابزارها و ویژه", color: "amber", dotVar: "var(--tile-amber)" },
+];
+
+const BASIC_PRESET_IDS = PLATFORM_CATALOG.filter((p) => p.category === "basic").map((p) => p.id);
+
+interface Props {
+  title: string;
+  value: string[];
+  onChange: (next: string[]) => void;
+  availableIds?: string[];
+  includeAdult?: boolean;
+  iconColor?: IosTileColor;
+}
+
+export function PlatformMultiPicker({
+  title,
+  value,
+  onChange,
+  availableIds,
+  includeAdult = true,
+  iconColor = "indigo",
+}: Props) {
+  const [open, setOpen] = useState(false);
+
+  const items = useMemo(() => {
+    const allowedSet = availableIds && availableIds.length > 0 ? new Set(availableIds) : null;
+    const base: PlatformMeta[] = PLATFORM_CATALOG.filter((p) => {
+      if (!includeAdult && p.id === "adult_18") return false;
+      return !allowedSet || allowedSet.has(p.id);
+    });
+    // Include any dynamically registered backend provider not yet in static catalog
+    if (allowedSet) {
+      const known = new Set(base.map((p) => p.id));
+      for (const id of allowedSet) {
+        if (!known.has(id) && (includeAdult || id !== "adult_18")) {
+          base.push({ id, label: id, category: "special", color: "var(--tile-amber)" });
+        }
+      }
+    }
+    return base;
+  }, [availableIds, includeAdult]);
+
+  const selectedSet = useMemo(() => new Set(value), [value]);
+  const isAll = value.length === 0;
+  const countLabel = isAll ? "همه سرویس‌ها" : `${value.length} از ${items.length}`;
+
+  const previewText = useMemo(() => {
+    if (isAll) return "دسترسی به همه سرویس‌های فعال";
+    const labels = items.filter((p) => selectedSet.has(p.id)).map((p) => p.label);
+    if (labels.length <= 3) return labels.join("، ");
+    return `${labels.slice(0, 3).join("، ")} و ${labels.length - 3} مورد دیگر`;
+  }, [isAll, items, selectedSet]);
+
+  function toggleId(id: string) {
+    hapticImpact("light");
+    onChange(selectedSet.has(id) ? value.filter((x) => x !== id) : [...value, id]);
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          hapticImpact("light");
+          setOpen(true);
+        }}
+        class="w-full flex items-center justify-between gap-2.5 py-2 text-start transition active:scale-95"
+      >
+        <div class="flex items-center gap-2.5 min-w-0 flex-1">
+          <IosTile color={iconColor} icon={Layers} size={14} compact />
+          <div class="min-w-0 flex-1">
+            <div class="text-body font-bold text-primary leading-snug truncate">{title}</div>
+            <div class="field-hint truncate">{previewText}</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span
+            class={`px-2 py-0.5 rounded-full text-badge font-bold tabular-nums ${
+              isAll ? "badge-muted" : "badge-accent"
+            }`}
+          >
+            {countLabel}
+          </span>
+          <ChevronLeft size={14} class="text-secondary" />
+        </div>
+      </button>
+
+      <SheetModal
+        open={open}
+        onClose={() => setOpen(false)}
+        title={title}
+        icon={Layers}
+        iconColor={iconColor}
+        tall
+        footer={
+          <button
+            type="button"
+            onClick={() => {
+              hapticImpact("light");
+              setOpen(false);
+            }}
+            class="btn-teal-action btn-md w-full"
+          >
+            تأیید انتخاب ({isAll ? "همه آزاد" : `${value.length} سرویس`})
+          </button>
+        }
+      >
+        <div class="space-y-3 text-body">
+          {/* Quick presets */}
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                hapticImpact("light");
+                onChange([]);
+              }}
+              class={`px-2.5 py-1 rounded-full text-meta font-bold transition ${
+                isAll ? "bg-accent-solid text-on-accent" : "badge-muted"
+              }`}
+            >
+              همه آزاد
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                hapticImpact("light");
+                onChange(BASIC_PRESET_IDS.filter((id) => items.some((p) => p.id === id)));
+              }}
+              class="badge-muted badge-pill-md transition hover:text-accent"
+            >
+              فقط پایه ({BASIC_PRESET_IDS.length})
+            </button>
+            {!isAll && (
+              <button
+                type="button"
+                onClick={() => {
+                  hapticImpact("light");
+                  onChange([]);
+                }}
+                class="badge-danger badge-pill-md ms-auto transition"
+              >
+                حذف محدودیت
+              </button>
+            )}
+          </div>
+
+          {CATEGORY_META.map((cat) => {
+            const catItems = items.filter((p) => p.category === cat.id);
+            if (catItems.length === 0) return null;
+            const catSelected = catItems.filter((p) => selectedSet.has(p.id)).length;
+            const allCatSelected = catItems.length > 0 && catSelected === catItems.length;
+            return (
+              <div key={cat.id} class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2 px-0.5">
+                  <span class="inline-flex items-center gap-1.5 text-meta font-bold text-secondary">
+                    <StatusDot color={cat.dotVar} />
+                    {cat.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticImpact("light");
+                      const catIds = catItems.map((x) => x.id);
+                      if (allCatSelected) {
+                        onChange(value.filter((x) => !catIds.includes(x)));
+                      } else {
+                        onChange(Array.from(new Set([...value, ...catIds])));
+                      }
+                    }}
+                    class="text-badge font-bold text-accent"
+                  >
+                    {allCatSelected ? "لغو دسته" : "انتخاب دسته"}
+                  </button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-1.5">
+                  {catItems.map((item) => {
+                    const active = selectedSet.has(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => toggleId(item.id)}
+                        class={`px-2.5 py-2 rounded-control border flex items-center justify-between gap-2 text-start transition active:scale-95 ${
+                          active
+                            ? "bg-accent-soft border-accent text-accent"
+                            : "border-subtle text-primary"
+                        }`}
+                      >
+                        <span dir="auto" class="text-meta font-bold truncate min-w-0">
+                          {item.label}
+                        </span>
+                        <span
+                          class={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 border transition ${
+                            active
+                              ? "bg-accent-solid border-accent-solid text-on-accent"
+                              : "border-subtle"
+                          }`}
+                        >
+                          {active && <Check size={12} strokeWidth={2} />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </SheetModal>
+    </>
+  );
+}
