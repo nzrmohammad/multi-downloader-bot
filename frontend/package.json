@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "lucide-preact": "^0.475.0",
+    "lucide-preact": "^1.96.0",
     "preact": "^10.25.4"
   },
   "devDependencies": {
